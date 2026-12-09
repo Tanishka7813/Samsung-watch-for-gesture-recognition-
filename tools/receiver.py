@@ -12,6 +12,13 @@ Records data/stream/stream_<time>.csv: recv_ns,seq,sensor,timestamp_ns,laptop_ns
 import argparse, collections, os, socket, statistics, threading, time
 
 DATA_PORT, CTRL_PORT = 5005, 5006
+# time.time_ns() ticks in ~16 ms steps on Windows (Python 3.12), too coarse for RTT/latency;
+# perf_counter_ns is sub-microsecond, anchored once to the wall clock.
+_BASE = time.time_ns() - time.perf_counter_ns()
+
+
+def now_ns():
+    return _BASE + time.perf_counter_ns()
 
 
 class Receiver:
@@ -36,7 +43,7 @@ class Receiver:
         self.out.write("recv_ns,seq,sensor,timestamp_ns,laptop_ns,x,y,z\n")
 
     def ping(self):
-        self.sock.sendto(f"GWG_PING {time.time_ns()}".encode(), self.ping_to)
+        self.sock.sendto(f"GWG_PING {now_ns()}".encode(), self.ping_to)
 
     def handle(self, data, addr, recv_ns):
         text = data.decode(errors="replace")
@@ -85,7 +92,7 @@ class Receiver:
                 continue
             except ConnectionResetError:  # Windows reports ICMP port-unreachable this way
                 continue
-            self.handle(data, addr, time.time_ns())
+            self.handle(data, addr, now_ns())
         self.out.close()
         self.sock.close()
 
@@ -191,15 +198,15 @@ def selftest():
     stop = threading.Event()
     threading.Thread(target=rx.run, args=(stop,), daemon=True).start()
     watch_offset = 123_456_789_000  # watch clock = laptop clock + this
-    seq, t_next, end = 0, time.time_ns(), time.monotonic() + 1.5
+    seq, t_next, end = 0, now_ns(), time.monotonic() + 1.5
     while time.monotonic() < end:
         try:
             msg, addr = fake.recvfrom(256)
             sent = msg.decode().split()[1]
-            fake.sendto(f"GWG_PONG {sent} {time.time_ns() + watch_offset}".encode(), addr)
+            fake.sendto(f"GWG_PONG {sent} {now_ns() + watch_offset}".encode(), addr)
         except socket.timeout:
             pass
-        while t_next <= time.time_ns():  # two samples (acc, gyro) per 10 ms, one packet per 20 ms
+        while t_next <= now_ns():  # two samples (acc, gyro) per 10 ms, one packet per 20 ms
             body = "".join(f"{s},{t_next + (k - 1) * 10_000_000 + watch_offset},0.1,0.2,9.8\n"
                            for k in range(2) for s in ("acc", "gyro"))
             if seq != 10:  # simulate one lost packet
