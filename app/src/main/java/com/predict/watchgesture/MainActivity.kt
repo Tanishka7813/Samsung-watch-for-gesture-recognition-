@@ -34,6 +34,7 @@ class MainActivity : ComponentActivity() {
             }
             item { SensorText("Acc m/s²", s.acc) }
             item { SensorText("Gyro rad/s", s.gyro) }
+            if (s.recording) item { Text(s.stream, style = MaterialTheme.typography.bodySmall, textAlign = TextAlign.Center) }
             s.error?.let { item { Text(it, color = MaterialTheme.colorScheme.error) } }
             s.file?.let { item { Text(it.substringAfterLast('/'), style = MaterialTheme.typography.bodySmall) } }
         }

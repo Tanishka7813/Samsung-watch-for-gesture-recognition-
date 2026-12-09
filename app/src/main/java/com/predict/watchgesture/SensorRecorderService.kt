@@ -29,6 +29,7 @@ data class LiveState(
     val gyro: Reading = Reading(),
     val file: String? = null,
     val error: String? = null,
+    val stream: String = "",
 )
 
 /**
@@ -48,6 +49,7 @@ class SensorRecorderService : Service(), SensorEventListener {
     private lateinit var thread: HandlerThread
     private var writer: BufferedWriter? = null
     private var wakeLock: PowerManager.WakeLock? = null
+    private var streamer: UdpStreamer? = null
     private var wallOffsetNs = 0L
     private val accRate = RateMeter()
     private val gyroRate = RateMeter()
@@ -78,6 +80,8 @@ class SensorRecorderService : Service(), SensorEventListener {
         wakeLock = (getSystemService(POWER_SERVICE) as PowerManager)
             .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "$TAG:rec").apply { acquire(4 * 60 * 60 * 1000L) }
 
+        streamer = UdpStreamer(this).apply { start() }
+
         thread = HandlerThread("imu").apply { start() }
         val h = Handler(thread.looper)
         sm.registerListener(this, acc, SensorManager.SENSOR_DELAY_FASTEST, 0, h)
@@ -95,6 +99,7 @@ class SensorRecorderService : Service(), SensorEventListener {
         val t = e.timestamp
         w.write(if (isAcc) "acc," else "gyro,")
         w.write("$t,${t + wallOffsetNs},${e.values[0]},${e.values[1]},${e.values[2]}\n")
+        streamer?.add(if (isAcc) "acc" else "gyro", t, e.values[0], e.values[1], e.values[2])
 
         val newRate = if (isAcc) { accN++; accRate.onEvent(t) } else { gyroN++; gyroRate.onEvent(t) }
         if (newRate) Log.i(TAG, "rate acc=%.1fHz gyro=%.1fHz n=%d/%d".format(accRate.hz, gyroRate.hz, accN, gyroN))
@@ -105,7 +110,8 @@ class SensorRecorderService : Service(), SensorEventListener {
             if (isAcc) lastAccUiNs = t else lastGyroUiNs = t
             val s = live.value
             val r = Reading(e.values[0], e.values[1], e.values[2], if (isAcc) accRate.hz else gyroRate.hz, if (isAcc) accN else gyroN)
-            live.value = if (isAcc) s.copy(acc = r) else s.copy(gyro = r)
+            val st = streamer?.status ?: ""
+            live.value = if (isAcc) s.copy(acc = r, stream = st) else s.copy(gyro = r, stream = st)
         }
     }
 
@@ -119,6 +125,7 @@ class SensorRecorderService : Service(), SensorEventListener {
             thread.quitSafely()
             thread.join(2000)
         }
+        streamer?.stop(); streamer = null
         wakeLock?.let { if (it.isHeld) it.release() }
         live.value = live.value.copy(recording = false)
         Log.i(TAG, "Stopped. samples acc=$accN gyro=$gyroN")
