@@ -123,7 +123,10 @@ def main():
     if a.selftest:
         return selftest()
 
-    rx = Receiver(a.watch)
+    try:
+        rx = Receiver(a.watch)
+    except OSError as e:
+        raise SystemExit(f"UDP port {DATA_PORT} busy ({e}). Is another receiver.py still running? Close it first.")
     stop = threading.Event()
     threading.Thread(target=rx.run, args=(stop,), daemon=True).start()
     print(f"listening on UDP {DATA_PORT}, pinging {rx.ping_to[0]}; recording to {rx.path}")
