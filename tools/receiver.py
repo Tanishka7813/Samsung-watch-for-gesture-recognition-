@@ -62,6 +62,8 @@ class Receiver:
         header, _, body = text.partition("\n")
         seq = int(header.split()[1])
         with self.lock:
+            if self.expected_seq is not None and seq < self.expected_seq - 50:
+                self.expected_seq = None  # watch tapped Stop/Start: its seq restarted at 0
             if self.expected_seq is not None and seq > self.expected_seq:
                 self.lost += seq - self.expected_seq
             if self.expected_seq is None or seq >= self.expected_seq:
