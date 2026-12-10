@@ -22,7 +22,7 @@ def now_ns():
 
 
 class Receiver:
-    def __init__(self, watch_ip=None, out_dir="data/stream", port=DATA_PORT, ctrl_port=CTRL_PORT):
+    def __init__(self, watch_ip=None, out_dir="data/stream", port=DATA_PORT, ctrl_port=CTRL_PORT, on_sample=None):
         self.sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
         self.sock.setsockopt(socket.SOL_SOCKET, socket.SO_BROADCAST, 1)
         self.sock.bind(("0.0.0.0", port))
@@ -36,6 +36,8 @@ class Receiver:
         self.recent = {"acc": collections.deque(maxlen=500), "gyro": collections.deque(maxlen=500)}
         self.counts = collections.Counter()
         self.watch = None
+        self.on_sample = on_sample  # optional f(recv_ns, seq, sensor, t, laptop_ns, x, y, z), called under self.lock
+        self.last_packet_ns = 0
         self.lock = threading.Lock()
         os.makedirs(out_dir, exist_ok=True)
         self.path = os.path.join(out_dir, time.strftime("stream_%Y%m%d_%H%M%S.csv"))
@@ -69,6 +71,7 @@ class Receiver:
             if self.expected_seq is None or seq >= self.expected_seq:
                 self.expected_seq = seq + 1
             self.packets += 1
+            self.last_packet_ns = recv_ns
             for line in body.splitlines():
                 sensor, t, x, y, z = line.split(",")
                 t = int(t)
@@ -78,6 +81,8 @@ class Receiver:
                 self.counts[sensor] += 1
                 self.recent[sensor].append((t, float(x), float(y), float(z)))
                 self.out.write(f"{recv_ns},{seq},{sensor},{t},{laptop_ns},{x},{y},{z}\n")
+                if self.on_sample:
+                    self.on_sample(recv_ns, seq, sensor, t, laptop_ns, float(x), float(y), float(z))
 
     def run(self, stop):
         last_ping = 0
