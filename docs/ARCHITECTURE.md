@@ -63,11 +63,11 @@ P001/S20261210_120000/
   quality_report.txt
 ```
 
-**Labels.** There are 10 labels:
+**Labels.** The definitions and on-screen demonstrations are in [GESTURE_PROTOCOL.md](GESTURE_PROTOCOL.md). There are 10 labels:
 - `right`, `left`, `up`, `down`
 - `up_right`, `up_left`, `down_right`, `down_left`
 - `double_tap`: thumb against index and middle fingers, twice
-- `none`: rest or casual movement
+- `none`: relaxed, still hand
 
 **Quality check per rep.** A rep **fails** and is re-queued if:
 - either sensor has less than 90 % of the expected samples

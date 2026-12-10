@@ -18,19 +18,21 @@ import argparse, collections, csv, json, os, random, socket, subprocess, sys, th
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from receiver import Receiver, now_ns, DATA_PORT, CTRL_PORT  # noqa: E402
+import hand_demo  # noqa: E402
 
 # (label, prompt, instruction). Edit instructions here if the protocol changes.
 GESTURES = [
-    ("right", "RIGHT", "Move your hand to the RIGHT once, then stop"),
-    ("left", "LEFT", "Move your hand to the LEFT once, then stop"),
-    ("up", "UP", "Move your hand UP once, then stop"),
-    ("down", "DOWN", "Move your hand DOWN once, then stop"),
-    ("up_right", "UP-RIGHT", "Move diagonally UP and to the RIGHT once"),
-    ("up_left", "UP-LEFT", "Move diagonally UP and to the LEFT once"),
-    ("down_right", "DOWN-RIGHT", "Move diagonally DOWN and to the RIGHT once"),
-    ("down_left", "DOWN-LEFT", "Move diagonally DOWN and to the LEFT once"),
+    # Directional gestures = whole forearm + hand move together, wrist kept straight (decided 2026-12-10).
+    ("right", "RIGHT", "Move your whole forearm and hand to the RIGHT, wrist straight, then stop"),
+    ("left", "LEFT", "Move your whole forearm and hand to the LEFT, wrist straight, then stop"),
+    ("up", "UP", "Move your whole forearm and hand UP, wrist straight, then stop"),
+    ("down", "DOWN", "Move your whole forearm and hand DOWN, wrist straight, then stop"),
+    ("up_right", "UP-RIGHT", "Move your whole forearm and hand diagonally UP and RIGHT, then stop"),
+    ("up_left", "UP-LEFT", "Move your whole forearm and hand diagonally UP and LEFT, then stop"),
+    ("down_right", "DOWN-RIGHT", "Move your whole forearm and hand diagonally DOWN and RIGHT, then stop"),
+    ("down_left", "DOWN-LEFT", "Move your whole forearm and hand diagonally DOWN and LEFT, then stop"),
     ("double_tap", "DOUBLE-TAP", "Tap thumb against index + middle fingers twice, quickly"),
-    ("none", "NONE (no gesture)", "Rest, or move casually (scratch, reach, type) - NOT a gesture"),
+    ("none", "NONE (no gesture)", "Keep your hand relaxed and still - no gesture"),
 ]
 LABELS = [g[0] for g in GESTURES]
 RATE_HZ = 100
@@ -271,8 +273,8 @@ def gui(args):
     os.makedirs(root_dir, exist_ok=True)
     win = tk.Tk()
     win.title("Gesture data collection")
-    win.geometry("1280x820")
-    st = {"col": None, "phase": "setup", "tr": None, "paused": False, "t_phase": 0.0, "count": 0}
+    win.geometry("1320x880")
+    st = {"col": None, "phase": "setup", "tr": None, "paused": False, "t_phase": 0.0, "count": 0, "ticks": 0}
 
     # --- setup bar
     top = ttk.Frame(win, padding=6)
@@ -304,19 +306,33 @@ def gui(args):
     v_status = tk.StringVar(value="Not connected. Tap Start on the watch, then Start session here.")
     ttk.Label(btns, textvariable=v_status, foreground="gray").pack(side="left", padx=12)
 
-    # --- prompt
+    # --- demonstration (left) + prompt (right)
+    from PIL import ImageTk
+    stage = ttk.Frame(win, padding=(6, 4))
+    stage.pack(fill="x")
+    demo_lbl = tk.Label(stage, bg="#fafaf8", width=hand_demo.W, height=hand_demo.H)
+    demo_lbl.pack(side="left")
+    right = ttk.Frame(stage, padding=(16, 0))
+    right.pack(side="left", fill="both", expand=True)
     v_prompt, v_sub, v_instr, v_last = (tk.StringVar(value=s) for s in ("Ready", "", "", ""))
-    tk.Label(win, textvariable=v_prompt, font=("Segoe UI", 44, "bold")).pack(pady=(8, 0))
-    tk.Label(win, textvariable=v_sub, font=("Segoe UI", 28)).pack()
-    tk.Label(win, textvariable=v_instr, font=("Segoe UI", 14)).pack()
-    bar = ttk.Progressbar(win, length=500, maximum=1000)
-    bar.pack(pady=4)
-    lbl_last = tk.Label(win, textvariable=v_last, font=("Segoe UI", 11))
+    tk.Label(right, textvariable=v_prompt, font=("Segoe UI", 34, "bold"), wraplength=640).pack(pady=(10, 0))
+    tk.Label(right, textvariable=v_sub, font=("Segoe UI", 60, "bold"), fg="#1565c0").pack()
+    tk.Label(right, textvariable=v_instr, font=("Segoe UI", 14), wraplength=600).pack()
+    bar = ttk.Progressbar(right, length=480, maximum=1000)
+    bar.pack(pady=6)
+    lbl_last = tk.Label(right, textvariable=v_last, font=("Segoe UI", 10), wraplength=640)
     lbl_last.pack()
+
+    def show(img):
+        st["photo"] = ImageTk.PhotoImage(img)  # keep a reference or Tk drops the image
+        demo_lbl.config(image=st["photo"], width=img.width, height=img.height)
+
+    def hand():
+        return v_wrist.get()  # the watch hand performs the gestures
 
     mid = ttk.Frame(win, padding=6)
     mid.pack(fill="both", expand=True)
-    tree = ttk.Treeview(mid, columns=("done", "redo"), height=11)
+    tree = ttk.Treeview(mid, columns=("done", "redo"), height=10)
     tree.heading("#0", text="Gesture")
     tree.heading("done", text="Kept / target")
     tree.heading("redo", text="Failed")
@@ -327,7 +343,7 @@ def gui(args):
     for g, p, _ in GESTURES:
         tree.insert("", "end", iid=g, text=p, values=("-", "-"))
 
-    fig = Figure(figsize=(8, 4), dpi=90)
+    fig = Figure(figsize=(8, 2.8), dpi=90)
     axes = [fig.add_subplot(2, 1, i + 1) for i in range(2)]
     lines = {}
     for ax, s, unit in zip(axes, ("acc", "gyro"), ("m/s²", "rad/s")):
@@ -375,6 +391,11 @@ def gui(args):
 
     def set_phase(p):
         st["phase"], st["t_phase"] = p, time.monotonic()
+        col = st["col"]
+        if p in ("demo", "countdown") and col and col.queue:
+            print(f"PHASE {time.monotonic():.3f} {p} {col.queue[0][0]}", flush=True)
+        elif p in ("recording", "finishing", "done"):
+            print(f"PHASE {time.monotonic():.3f} {p} {st['tr']['gesture'] if st['tr'] and p != 'done' else ''}", flush=True)
 
     def toggle_pause():
         st["paused"] = not st["paused"]
@@ -386,11 +407,11 @@ def gui(args):
         row = st["col"].redo_last()
         v_last.set(f"Redo: {row['gesture']} rep {row['rep']} queued next" if row else "Nothing to redo")
         refresh_table()
-        if st["phase"] == "done":
-            set_phase("wait")
+        if st["phase"] in ("done", "demo"):
+            set_phase("wait")  # restart with the redo gesture and its demonstration
 
     def skip():
-        if st["phase"] in ("wait", "prompt", "done"):
+        if st["phase"] in ("wait", "demo", "done"):
             row = st["col"].skip()
             if row:
                 v_last.set(f"Skipped {row['gesture']} rep {row['rep']}")
@@ -398,10 +419,12 @@ def gui(args):
 
     def end():
         col = st["col"]
-        if col and messagebox.askyesno("End session", "End this session and save?"):
+        if col and (args.autotest or messagebox.askyesno("End session", "End this session and save?")):
             report = col.close()
             st["col"], st["phase"] = None, "setup"
-            messagebox.showinfo("Session saved", f"Saved to {col.dir}\n\n{report}")
+            print("SESSION", col.dir, flush=True)
+            if not args.autotest:
+                messagebox.showinfo("Session saved", f"Saved to {col.dir}\n\n{report}")
             win.destroy()
 
     b_start.config(command=start)
@@ -415,7 +438,7 @@ def gui(args):
         try:
             _tick()
         finally:  # an error in one frame must not stop the session clock
-            win.after(50, tick)
+            win.after(40, tick)
 
     def _tick():
         col = st["col"]
@@ -442,16 +465,27 @@ def gui(args):
                 else:
                     g = col.queue[0][0]
                     _, p, i = next(x for x in GESTURES if x[0] == g)
-                    v_prompt.set(f"Next: {p}")
-                    v_sub.set(f"rep {col.done[g] + 1} of {col.target[g]}")
+                    v_prompt.set(f"{p}   (rep {col.done[g] + 1} of {col.target[g]})")
+                    v_sub.set("watch")
                     v_instr.set(i)
                     bar["value"] = 0
-                    set_phase("prompt")
-            elif ph == "prompt" and el >= 1.5:
-                st["count"] = 3
-                v_sub.set("3")
-                beep(600)
-                set_phase("countdown")
+                    clip = os.path.exists(hand_demo.clip_path(g))
+                    st["demo"] = {"g": g, "frames": hand_demo.frames(g, hand()) if clip else None,
+                                  "dur": hand_demo.duration(g)}
+                    if clip:
+                        st["demo"]["dur"] = len(st["demo"]["frames"]) / hand_demo.FPS
+                    set_phase("demo")
+            elif ph == "demo":
+                dm = st["demo"]
+                i = int(el * hand_demo.FPS)
+                if el < dm["dur"]:
+                    show(dm["frames"][min(i, len(dm["frames"]) - 1)] if dm["frames"] else hand_demo.render(dm["g"], el, hand()))
+                elif el >= dm["dur"] + 0.5:  # hold the last frame briefly, then the countdown (never during the demo)
+                    show(hand_demo.render(dm["g"], 0.0, hand(), ghost_start=False) if not dm["frames"] else dm["frames"][0])
+                    st["count"] = 3
+                    v_sub.set("3")
+                    beep(600)
+                    set_phase("countdown")
             elif ph == "countdown" and el >= 1.0:
                 st["count"] -= 1
                 st["t_phase"] += 1.0
@@ -479,7 +513,10 @@ def gui(args):
                 lbl_last.config(fg=color)
                 refresh_table()
                 set_phase("wait")
-            # live plot
+            # live plot (10 Hz is enough; leaves time for the demo frames)
+            st["ticks"] += 1
+            if st["ticks"] % 3:
+                return
             pts = col.recent(5)
             tnow = now_ns()
             for s, ax in zip(("acc", "gyro"), axes):
@@ -496,6 +533,16 @@ def gui(args):
                 sh.set_width(x1 - x0)
             canvas.draw_idle()
 
+    if args.autotest:  # unattended GUI run against tools/fake_watch.py (test only)
+        v_pid.set("P900")
+        win.after(500, start)
+
+        def auto_end():
+            if st["phase"] == "done":
+                end()
+            else:
+                win.after(300, auto_end)
+        win.after(1000, auto_end)
     tick()
     win.mainloop()
 
@@ -562,5 +609,6 @@ if __name__ == "__main__":
     ap.add_argument("--reps", type=int, default=5)
     ap.add_argument("--dur", type=float, default=2.0)
     ap.add_argument("--selftest", action="store_true")
+    ap.add_argument("--autotest", action="store_true", help=argparse.SUPPRESS)
     a = ap.parse_args()
     selftest() if a.selftest else gui(a)

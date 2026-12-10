@@ -1,6 +1,6 @@
 # Project status
 
-Last updated: 2026-12-10
+Last updated: 2026-12-10 (gesture demonstrations added)
 
 ## Phase 1: watch sensor capture (done)
 
@@ -35,6 +35,11 @@ Last updated: 2026-12-10
 
 **Built: `tools/check_dataset.py`**, which re-validates the whole dataset.
 
+**Built: gesture demonstrations (`tools/hand_demo.py`)**
+- An animated, drawn hand (forearm, watch, palm, jointed fingers) plays once before every rep, followed by 3-2-1, then GO.
+- There are demonstrations for all 10 gestures.
+- Directional gestures are defined as whole forearm + hand movement (decided 2026-12-10). See `docs/GESTURE_PROTOCOL.md`.
+
 **Tested (automated, simulated watch):**
 - labelling and file layout
 - a lost packet is marked warn
@@ -43,6 +48,15 @@ Last updated: 2026-12-10
 - the simulated flag
 
 **Tested (manual):** the GUI opens and streams from the simulator. A matplotlib 3.11 bug in the recording shade was found and fixed.
+
+**Tested (unattended GUI run, simulated watch, 2 reps x 10 gestures = 20 reps):**
+- Every rep ran name → demo → countdown → GO in that order.
+- The demo took 2.5–2.8 s, and the countdown started only after it ended. The countdown took 3.0 s; the first one took 5.3 s while I was capturing screenshots.
+- All 20 reps were OK and correctly labelled. Every saved sample lies inside its GO window, so nothing was recorded during the demo or countdown.
+- 0 packets were lost.
+- The demo accuracy checks pass (`hand_demo.py --selftest`).
+
+**Not yet exercised in the GUI:** Redo and Skip while a demo is playing. The Collector logic for them is unit-tested.
 
 **Pending:**
 - An end-to-end session with the physical watch, to confirm data comes from the watch, not the simulator.

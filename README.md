@@ -15,11 +15,12 @@ app/              Wear OS app (Kotlin, Jetpack Compose for Wear OS)
 tools/            Laptop tools (Python)
   receiver.py       live stream receiver: discovery, clock sync, loss/latency, live plot
   collect.py        labelled data collection GUI (Phase 3)
+  hand_demo.py      animated hand demonstrations shown before every rep
   check_dataset.py  dataset quality re-check
   check_csv.py      quality check for CSVs recorded on the watch
   fake_watch.py     protocol-accurate watch simulator (tests only)
 tests/            Python test runner (self-tests with the simulator)
-docs/             SETUP.md, ARCHITECTURE.md
+docs/             SETUP.md, ARCHITECTURE.md, GESTURE_PROTOCOL.md
 ```
 
 ## Quick start
@@ -55,9 +56,13 @@ The watch and the laptop must be on the same Wi-Fi network. ADB is only needed t
 |---|---|---|
 | 1 | Wear OS sensor capture app | done, tested on the watch |
 | 2 | Live Wi-Fi streaming to the laptop | done, tested on the watch |
-| 3 | Labelled data collection app | built and self-tested; real-watch test pending |
+| 3 | Labelled data collection app with hand demonstrations | built and tested with the simulated watch; real-watch test pending |
 | 4 | Feature extraction and model training (ML) | planned |
 | 5 | Live recognition and cursor control | planned |
+
+The gesture definitions and demonstrations are described in [docs/GESTURE_PROTOCOL.md](docs/GESTURE_PROTOCOL.md).
+
+![Gesture demonstrations](docs/img/demo_sheet.png)
 
 See [PROJECT_STATUS.md](PROJECT_STATUS.md) for details, and [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for the protocol and data formats.
 

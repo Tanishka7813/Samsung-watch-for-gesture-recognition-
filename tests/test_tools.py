@@ -17,6 +17,11 @@ class ToolSelfTests(unittest.TestCase):
         self.assertEqual(rc, 0, out)
         self.assertIn("selftest OK", out)
 
+    def test_hand_demo(self):
+        rc, out = run("hand_demo.py")
+        self.assertEqual(rc, 0, out)
+        self.assertIn("hand_demo selftest OK", out)
+
     def test_collector(self):
         rc, out = run("collect.py")
         self.assertEqual(rc, 0, out)
