@@ -22,7 +22,8 @@ RUNS = os.path.join(REPO, "data", "control_runs")
 OUT = os.path.join(REPO, "control", "analysis", "out")
 IMG = os.path.join(REPO, "docs", "img", "hybrid")
 G = 9.80665
-DIRS = ["FORWARD", "BACKWARD", "RIGHT", "LEFT", "FORWARD_RIGHT", "FORWARD_LEFT", "BACKWARD_RIGHT", "BACKWARD_LEFT"]
+DIRS = ["FORWARD", "BACKWARD", "RIGHT", "LEFT", "FORWARD_RIGHT", "FORWARD_LEFT", "BACKWARD_RIGHT", "BACKWARD_LEFT",
+        "DOUBLE_TAP"]  # every recorded gesture except REST (REST is analysed separately)
 
 
 # --- loading ---------------------------------------------------------------------------------------------------

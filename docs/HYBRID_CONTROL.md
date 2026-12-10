@@ -43,7 +43,11 @@ Recordings go to `data/control_runs/run_<time>/` (git-ignored), as `raw.csv`, `e
 .\.venv\Scripts\python control\analysis\characterise.py       # analyse -> docs/img/hybrid/*.png + out/phase0_results.json
 ```
 
-**Data used:** `run_20261210_174044`, physical watch, about 2 minutes.
+**Data used:** two physical-watch runs.
+- `run_20261210_174044`: REST and the 8 directions.
+- `run_20261210_175011`: REST, the 8 directions and **DOUBLE_TAP**; recorded with the start button, watch worn.
+
+The analysis combines both runs. Tables 0.1–0.4 below show the first run's values. The combined-run numbers, the DOUBLE_TAP result and the updated cut-off advice are in section 0.6.
 
 ### 0.1 Sampling
 
@@ -111,6 +115,20 @@ A smooth reach has about **0 acceleration at peak speed** (0.05 m/s² at 57 cm/s
 - **No single watch axis separates the directions.** A single principal axis explains only 48–70 % of the accelerometer variance, and opposite directions (e.g. RIGHT vs LEFT) do not fall on opposite ends of one axis. **The direction must be computed in a body frame** (Step 3 fusion and Step 4 calibration), not from raw watch axes. This confirms the earlier result with independent data.
 - **Frequency.** 95 % of the movement power lies below about 7–15 Hz for the strong movements. For weak ones (RIGHT) the noise dominates the spectrum, so a **~15 Hz low-pass** still fits.
 
+### 0.6 Combined runs and DOUBLE_TAP
+
+**Combined runs:**
+- **Sampling:** 19 743 samples, 2 gaps.
+- **Noise** (stillest 2 s of REST): σ_acc ≈ 0.04–0.06 m/s², σ_gyro ≈ 0.005–0.011 rad/s.
+- **Gravity tilt:** 21° in the second run.
+
+**DOUBLE_TAP is a different kind of signal from the arm movements:**
+- **Sharp:** the 95th-percentile acceleration is **3.7 m/s²**, about 2× the arm movements.
+- **High-frequency:** 95 % of its power lies below **~42 Hz**, against 7–15 Hz for arm movements.
+- **Little gyroscope response:** the arm barely rotates.
+
+**Consequence:** the ~15 Hz low-pass used for movements would smear the taps. **Taps need their own detector,** on unfiltered or high-pass acceleration (short impulse pairs), separate from the direction FSM.
+
 ### 0.5 Parameters carried forward
 
 | Parameter | Value from Step 0 |
@@ -122,6 +140,7 @@ A smooth reach has about **0 acceleration at peak speed** (0.05 m/s² at 57 cm/s
 | Gyroscope bias | estimate at rest and remove; up to ~0.01 rad/s (≈ 30°/min if not removed) |
 | Integration | only inside a detected movement, with a zero-velocity reset |
 | Direction frame | body frame from fusion + calibration |
+| DOUBLE_TAP | separate impulse detector on unfiltered / high-pass acceleration (power up to ~40 Hz) |
 
 ---
 

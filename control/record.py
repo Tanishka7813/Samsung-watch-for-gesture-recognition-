@@ -3,7 +3,7 @@
     .venv\\Scripts\\python -m control.record                    # Watch IP: last used (data/participants/last_watch_ip.txt)
     .venv\\Scripts\\python -m control.record --watch 192.168.1.8
 
-A ~2-minute guided recording: REST (still) first, then each of the 8 directions performed repeatedly,
+A ~2.5-minute guided recording: REST (still) first, then each of the 8 directions and DOUBLE_TAP performed repeatedly,
 with a short unlabelled pause between them. Saved to data/control_runs/run_<time>/ (git-ignored):
     raw.csv      the full stream from tools/receiver.Receiver (unchanged): recv_ns,seq,sensor,timestamp_ns,laptop_ns,x,y,z
     events.csv   label,start_laptop_ns,end_laptop_ns   (which time span was which movement)
@@ -16,7 +16,7 @@ from control.stream import LiveSource, now_ns, REPO
 
 RUNS = os.path.join(REPO, "data", "control_runs")
 DIRS = ["FORWARD", "BACKWARD", "RIGHT", "LEFT", "FORWARD_RIGHT", "FORWARD_LEFT", "BACKWARD_RIGHT", "BACKWARD_LEFT"]
-PROTOCOL = {"rest_s": 15, "move_s": 10, "pause_s": 3, "sequence": ["REST"] + DIRS}
+PROTOCOL = {"rest_s": 15, "move_s": 10, "pause_s": 3, "sequence": ["REST"] + DIRS + ["DOUBLE_TAP"]}
 
 
 class Recorder:
@@ -72,13 +72,17 @@ def main():
     tk.Label(win, textvariable=v_big, font=("Segoe UI", 54, "bold")).pack(expand=True)
     tk.Label(win, textvariable=v_small, font=("Segoe UI", 16)).pack()
     tk.Label(win, textvariable=v_stat, font=("Segoe UI", 10), fg="gray").pack(pady=8)
-    st = {"i": -1, "t": 0.0, "done": False}
+    st = {"i": -1, "t": 0.0, "done": False, "go": False}
+    tk.Button(win, text="Start recording (when the watch is on your wrist)", font=("Segoe UI", 14),
+              command=lambda: st.update(go=True)).pack(pady=6)
 
     def text(lab):
         if lab == "PAUSE":
             return "get ready…", "next: " + (steps[st["i"] + 1][0].replace("_", " + ") if st["i"] + 1 < len(steps) else "")
         if lab == "REST":
             return "REST", "keep your hand and forearm completely still"
+        if lab == "DOUBLE_TAP":
+            return "DOUBLE-TAP", "tap thumb against index + middle fingers twice, pause, and again – repeatedly"
         return lab.replace("_", " + "), "move your whole forearm and hand this way, back, and again – repeatedly"
 
     def loop():
@@ -88,7 +92,9 @@ def main():
         v_stat.set(("● streaming   " if ok else "○ no data – tap Start in Gesture Capture on the watch   ") + rec.src.rx.stats())
         now = time.monotonic()
         if st["i"] < 0:
-            if ok:
+            v_big.set("Ready" if ok else "Waiting for watch…")
+            v_small.set("put the watch on, then click Start recording" if ok else "")
+            if ok and st["go"]:
                 st["i"], st["t"] = 0, now
         elif now - st["t"] >= steps[st["i"]][1]:
             if steps[st["i"]][0] != "PAUSE":
