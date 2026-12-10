@@ -677,7 +677,7 @@ def selftest():
         s_w, e_w = int(m["start_watch_ns"]), int(m["end_watch_ns"])
         assert abs((e_w - s_w) / 1e9 - 1.0) < 0.01, m  # boundaries exactly block_s apart (offset drift only)
         for r in csv.DictReader(open(os.path.join(s.dir, m["file"]))):
-            assert s_w <= int(r["timestamp_ns"]) < e_w and 0 <= float(r["t_rel_s"]) < 1.0
+            assert s_w <= int(r["timestamp_ns"]) < e_w and 0 <= float(r["t_rel_s"]) < (e_w - s_w) / 1e9  # offset drift can make it 1.00x s
             assert r["label"] == m["label"] and r["participant"] == "P001" and r["session"] == s.session
     # clock sync: per-block offset equals the simulator's watch-laptop offset
     for b in csv.DictReader(open(os.path.join(s.dir, "metadata", "blocks.csv"))):
