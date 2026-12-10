@@ -15,7 +15,7 @@ Roadmap:
 | 0 | Characterise the signals *(done, below)* |
 | 1 | Live pipeline and safe cursor *(done)* |
 | 2 | Filtering and gravity removal *(done, live-checked, below)* |
-| 3 | Sensor fusion (orientation) |
+| 3 | Sensor fusion (orientation) *(built, below; live check pending)* |
 | 4 | Personal calibration |
 | 5 | Direction FSM |
 | 6 | Cursor mapping: acceleration, gyroscope, hybrid |
@@ -301,3 +301,42 @@ Run with Control OFF and the test pattern off the whole time (confirmed in the l
 **Bug found and fixed:** |g| was taken from the first sample. When the stream starts mid-movement (here |a| = 9.47), d never drops below 0.3 and STILL never appears; replaying this recording from its first sample gave MOVING for all 142 s. The detector now compares |a_lp| with standard gravity (9.81 m/s²). Regression test: `test_still_found_when_stream_starts_mid_movement`. The recording checks above changed by under 3 points.
 
 **Note for Step 4:** while resting, small hand motions above 0.1 rad/s give brief MOVING blips; personal calibration will tune the thresholds.
+
+---
+
+## Step 3 – Sensor fusion (2026-12-10)
+
+`control/fusion.py`: `Fusion.update(frame, clean)` takes each frame with its Step 2 output. **It does not move the cursor.**
+
+**Why.** Step 2 froze gravity during a movement, so a 20° wrist turn alone left ≈ 3.4 m/s² of fake movement acceleration. Fusion tracks the watch's orientation through the movement.
+
+**Filter (Mahony-style complementary filter, unit quaternion q: watch frame → room frame, room z up):**
+- **Gyro step:** q ← q ⊗ exp(½ (ω + k·e) Δt), with ω the drift-free gyroscope from Step 2.
+- **Accelerometer correction:** v = R(q)ᵀ(0, 0, 1) is "up" as the filter believes it, in the watch frame. â = a_lp/|a_lp| is up as measured. e = â × v rotates v towards â.
+- **Trust:** k = K_p · max(0, 1 − | |a_lp| − 9.81 | / 1 m/s²) · (1 when STILL, 0.1 when MOVING), K_p = 1 s⁻¹ (time constant ≈ 1 s at rest, ≈ 10 s while moving). A push across gravity barely changes |a| but would tilt "up", so during movements the gyroscope carries the orientation. After Step 2 bias removal it drifts ≈ 0.3°/s, small over a 1–2 s movement.
+- **Start / gaps:** q is set from gravity alone (shortest rotation of the measured up onto room z).
+
+**Outputs:**
+- lin = a_lp − 9.81·v: movement acceleration in the watch frame, correct while the wrist turns.
+- lin_room = R_z(−ψ_ref)·R(q)·lin: the same in a room frame (z up, x = the heading the watch x-axis had at the last STILL moment).
+- roll = atan2(v_y, v_z), pitch = atan2(−v_x, √(v_y² + v_z²)), in degrees.
+
+**Limit: no compass.** The stream has no magnetometer, so heading (yaw) is relative only. It is re-referenced each time the hand comes to rest, so each movement is measured relative to how the arm rested just before it. Step 4 calibration maps this frame onto the user's forward/back/left/right. If the watch x-axis points nearly straight up at rest, that heading reference is poorly defined.
+
+**Tests** (`Step3FusionTests`, synthetic motion from a known true orientation):
+- a 0.5 rad/s turn for 1 s is followed (roll 28.6°) with < 0.15 m/s² fake acceleration;
+- a 20° turn during a hard ±3 m/s² movement leaves < 0.4 m/s² error (Step 2 would leave ≈ 3.4);
+- a wrong start tilt (25°) is corrected by gravity at rest;
+- a push along room x after resting at 30° tilt appears as +x in lin_room, with nothing sideways or vertical.
+
+**Check on the real hybrid recordings** (`control/analysis/fusion_check.py`): fake acceleration on the last MOVING frame before STILL, when the hand has stopped:
+
+| Run | Movement ends | Step 2 median / p95 (m/s²) | Step 3 median / p95 (m/s²) |
+|---|---|---|---|
+| 174044 | 76 | 0.25 / **3.09** | 0.30 / **0.80** |
+| 175011 | 90 | 0.32 / 2.25 | 0.37 / 1.28 |
+
+- The large errors after wrist turns (p95) drop by 1.8–3.9×. The medians stay at ≈ 0.3 m/s², which is the STILL threshold itself (the detector declares STILL when the change falls below 0.3).
+- **Direction preview (not direction detection):** the first-push direction per movement in the room frame was computed, but there are only 1–8 separate movements per direction (repetitions run into each other without a STILL pause), so it is inconclusive. Step 4's calibration recording, with a pause between repetitions, is needed for that.
+
+**Dashboard:** tilt (roll, pitch) and a fourth graph: movement acceleration in the room frame (forward = heading at last rest, left, up). In a replay, a ≈ 90° wrist rotation (acc y swinging to −10 m/s²) shows as only ±3 m/s² in the room frame. The console log adds roll and pitch.

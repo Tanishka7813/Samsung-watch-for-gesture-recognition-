@@ -213,4 +213,10 @@ The roadmap is in `docs/HYBRID_CONTROL.md`, with steps 0–9. The code lives in 
 - **Known limit:** with gravity frozen during a movement, wrist rotation pollutes the movement acceleration; Step 3 fusion fixes this.
 - **Live check with the watch (2026-12-10, done):** 142 s, 100 fps, 0 gaps, latency median 14 ms. STILL at rest, MOVING during forearm movements and back to STILL within ~0.2 s, DOUBLE_TAP gives clear 5–7.5 m/s² spikes in the tap path. Control stayed OFF.
 - **Bug fixed after the live check:** gravity size was taken from the first sample, so a stream starting mid-movement never showed STILL; now compared with standard gravity 9.81 m/s², with a regression test.
-- **Next:** Step 3, sensor fusion (orientation).
+
+**Step 3, sensor fusion (built 2026-12-10):**
+- **File:** `control/fusion.py`, a Mahony-style complementary filter (quaternion; gyro step, accelerometer pull on "up" trusted at rest and down-weighted 10× while moving). Outputs movement acceleration with gravity removed through wrist turns, room-frame acceleration (heading re-referenced at each rest, no compass) and roll/pitch.
+- **Tested:** 4 synthetic tests (rotation following, 20° turn during a hard movement, wrong start tilt, room-frame push); all 27 tests pass.
+- **Real recordings** (`control/analysis/fusion_check.py`): fake acceleration when a movement ends, p95 3.09 → 0.80 and 2.25 → 1.28 m/s² vs Step 2. The direction preview is inconclusive (too few separated movements).
+- **Dashboard:** tilt readout and a room-frame acceleration graph.
+- **Next:** live check of Step 3 with the watch, then (after approval) Step 4, personal calibration.

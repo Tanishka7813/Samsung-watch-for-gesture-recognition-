@@ -294,5 +294,71 @@ class Step2CleanTests(unittest.TestCase):
         self.assertFalse(out[100].still)                      # stillness must be re-established after a gap
 
 
+class Step3FusionTests(unittest.TestCase):
+    """Orientation filter on synthetic motion: a known true orientation, its gyro rates and accelerometer readings."""
+
+    def setUp(self):
+        sys.path.insert(0, ROOT)
+
+    def _sim(self, rate_fn, room_acc_fn=lambda t: (0.0, 0.0, 0.0), seconds=2.0, start_tilt_deg=0.0, still_fn=None,
+             fusion_q=None):
+        """True orientation starts tilted about x; rate_fn(t) = body rates (rad/s). Returns (truth, outputs)."""
+        import math
+        from control.clean import Clean, G
+        from control.fusion import Fusion, qmul, rotate
+        from control.stream import Frame
+        h = math.radians(start_tilt_deg) / 2
+        q = (math.cos(h), math.sin(h), 0.0, 0.0)
+        fu, out, truth = Fusion(), [], []
+        if fusion_q:
+            fu.q = fusion_q
+        for k in range(int(seconds * 100)):
+            t = k / 100
+            w = rate_fn(t)
+            qi = (q[0], -q[1], -q[2], -q[3])
+            acc = rotate(qi, tuple(g + a for g, a in zip((0.0, 0.0, G), room_acc_fn(t))))  # specific force, watch frame
+            still = still_fn(t) if still_fn else False
+            out.append(fu.update(Frame(k, 0, acc, w, 0.01 if k else 0.0, False),
+                                 Clean(acc, w, 0.0, (0.0, 0.0, 0.0), still, 0.0)))
+            truth.append((q, rotate(qi, room_acc_fn(t))))
+            th = math.sqrt(sum(x * x for x in w)) * 0.01
+            if th:
+                s = math.sin(th / 2) / (th / 0.01)
+                q = qmul(q, (math.cos(th / 2), w[0] * s, w[1] * s, w[2] * s))
+        return truth, out
+
+    def test_follows_rotation_without_fake_acceleration(self):
+        _, out = self._sim(lambda t: (0.5, 0.0, 0.0) if t < 1 else (0.0, 0.0, 0.0))
+        self.assertAlmostEqual(out[-1].roll, 28.6, delta=1.5)              # 0.5 rad/s for 1 s
+        self.assertLess(max(sum(v * v for v in o.lin) ** .5 for o in out), 0.15)
+
+    def test_wrist_turn_during_strong_movement(self):
+        # 20° turn while the arm accelerates hard (accelerometer untrusted): Step 2's frozen g would leave ~3.4 m/s²
+        import math
+        turn = math.radians(20) / 0.5
+        push = lambda t: (3.0 * math.sin(2 * math.pi * t / 0.5), 0.0, 0.0) if t < 0.5 else (0.0, 0.0, 0.0)
+        truth, out = self._sim(lambda t: (turn, 0.0, 0.0) if t < 0.5 else (0.0, 0.0, 0.0), push, seconds=0.8)
+        err = max(sum((a - b) ** 2 for a, b in zip(o.lin, tr[1])) ** .5 for o, tr in zip(out, truth))
+        self.assertLess(err, 0.4)                                           # vs ~3.4 m/s² with gravity frozen
+        self.assertAlmostEqual(out[-1].roll, 20, delta=2)
+
+    def test_wrong_start_tilt_corrected_by_gravity(self):
+        import math
+        h = math.radians(25) / 2
+        _, out = self._sim(lambda t: (0.0, 0.0, 0.0), seconds=6, start_tilt_deg=0, still_fn=lambda t: True,
+                           fusion_q=(math.cos(h), math.sin(h), 0.0, 0.0))  # filter believes 25°, truth is 0°
+        self.assertGreater(abs(out[0].roll), 20)
+        self.assertLess(abs(out[-1].roll), 1.0)
+
+    def test_room_frame_push_after_rest(self):
+        # arm rests tilted 30°, then pushes along room x: lin_room shows +x, nothing sideways or vertical
+        import math
+        push = lambda t: (2.0 * math.sin(math.pi * (t - 1) / 0.4), 0.0, 0.0) if 1 <= t < 1.4 else (0.0, 0.0, 0.0)
+        _, out = self._sim(lambda t: (0.0, 0.0, 0.0), push, seconds=1.5, start_tilt_deg=30, still_fn=lambda t: t < 1)
+        peak = out[120]                                                    # t = 1.2 s, push at its maximum
+        self.assertAlmostEqual(peak.lin_room[0], 2.0, delta=0.2)
+        self.assertLess(abs(peak.lin_room[1]) + abs(peak.lin_room[2]), 0.3)
+
+
 if __name__ == "__main__":
     unittest.main()

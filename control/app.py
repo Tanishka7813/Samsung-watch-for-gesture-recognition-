@@ -1,4 +1,4 @@
-"""Hybrid control app - Steps 1-2: live pipeline, safe cursor output, signal cleaning (no gesture logic yet).
+"""Hybrid control app - Steps 1-3: live pipeline, safe cursor output, signal cleaning, sensor fusion (no gesture logic yet).
 
     .venv\\Scripts\\python -m control.app                       # live, Watch IP from data/participants/last_watch_ip.txt
     .venv\\Scripts\\python -m control.app --watch 192.168.1.8
@@ -6,7 +6,8 @@
 
 Shows stream rate, gaps, end-to-end latency (watch sample time -> cursor update on the laptop clock), the
 latest acc/gyro values, live raw vs cleaned graphs (Step 2), the >15 Hz tap path, a STILL/MOVING
-light and the movement strength. The cleaned signals do NOT drive the cursor yet. "Test pattern" is an AUTOMATED cursor-driver test (a slow square,
+light, the movement strength, the tilt (Step 3) and the room-frame movement acceleration. None of it drives the
+cursor yet. "Test pattern" is an AUTOMATED cursor-driver test (a slow square,
 adjustable speed) - it does not use the watch or the hand. The cursor ONLY moves while control is enabled
 with F8; F8 off or F9 (emergency stop) cancels the test pattern immediately and for good. Uses UDP port 5005 like the
 data-collection apps, so run one at a time.
@@ -16,6 +17,7 @@ import argparse, collections, os, statistics, threading, time
 from control.stream import LiveSource, replay_frames, now_ns, REPO
 from control.cursor import Cursor, TestPattern
 from control.clean import Cleaner
+from control.fusion import Fusion
 
 
 class Pipeline:
@@ -23,8 +25,8 @@ class Pipeline:
 
     def __init__(self):
         self.lock = threading.Lock()
-        self.recent = collections.deque(maxlen=500)  # last ~5 s of (frame, cleaned) pairs
-        self.cleaner = Cleaner()
+        self.recent = collections.deque(maxlen=500)  # last ~5 s of (frame, cleaned, fused)
+        self.cleaner, self.fusion = Cleaner(), Fusion()
         self.latency_ms = collections.deque(maxlen=1000)
         self.count = self.gaps = 0
         self.t_rate = (time.monotonic(), 0)
@@ -32,7 +34,8 @@ class Pipeline:
 
     def on_frame(self, f):
         with self.lock:
-            self.recent.append((f, self.cleaner.update(f)))
+            r = self.cleaner.update(f)
+            self.recent.append((f, r, self.fusion.update(f, r)))
             self.count += 1
             self.gaps += f.gap
             if f.laptop_ns:
@@ -74,7 +77,7 @@ def main():
         src = LiveSource(pipe.on_frame, watch_ip=ip)
 
     win = tk.Tk()
-    win.title("Hybrid control – Step 2 (signal cleaning)")
+    win.title("Hybrid control – Steps 2-3 (signal cleaning, sensor fusion)")
     win.geometry("1100x700")
     v_src = tk.StringVar(value=f"Source: replay {os.path.basename(a.replay)}" if a.replay else "Source: live watch")
     v_stream, v_live = tk.StringVar(value=""), tk.StringVar(value="")
@@ -117,9 +120,11 @@ def main():
     bar.pack(side="left", padx=6)
     v_strength = tk.StringVar(value="")
     tk.Label(row, textvariable=v_strength, width=6, anchor="w").pack(side="left")
+    v_tilt = tk.StringVar(value="")
+    tk.Label(row, textvariable=v_tilt, font=("Consolas", 12), width=36, anchor="w").pack(side="left", padx=12)
 
-    fig = Figure(figsize=(10, 5.5), dpi=90)
-    axes = [fig.add_subplot(3, 1, i + 1) for i in range(3)]
+    fig = Figure(figsize=(10, 7), dpi=90)
+    axes = [fig.add_subplot(4, 1, i + 1) for i in range(4)]
     lines = {}
     for ax, name, unit in zip(axes, ("acc", "gyro"), ("m/s²", "rad/s")):
         for k, c in enumerate(("tab:red", "tab:green", "tab:blue")):
@@ -130,6 +135,11 @@ def main():
                                                             " (15 Hz low-pass, bias removed)"), fontsize=8, loc="right")
     lines["tap"], = axes[2].plot([], [], "tab:purple", lw=1, label="tap path |raw − low-pass|")
     axes[2].set_ylabel("m/s²")
+    for k, (c, name) in enumerate((("tab:red", "forward (heading at last rest)"), ("tab:green", "left"),
+                                   ("tab:blue", "up"))):
+        lines["room", k], = axes[3].plot([], [], c, lw=1.2, label=name)
+    axes[3].set_ylabel("m/s²")
+    axes[3].set_title("movement acceleration in the room frame (gravity removed by fusion)", fontsize=8, loc="right")
     for ax in axes:
         ax.grid(alpha=.3)
         ax.legend(loc="upper left", fontsize=8)
@@ -160,11 +170,12 @@ def main():
             print(f"LOG test pattern {st}", flush=True)
         tick["n"] += 1
         if tick["n"] % 200 == 0:  # console log every ~2 s (for test reports)
-            f, r = pipe.recent[-1] if pipe.recent else (None, None)
+            f, r, u = pipe.recent[-1] if pipe.recent else (None, None, None)
             print(f"LOG {pipe.rate:.1f} fps frames={pipe.count} gaps={pipe.gaps} {pipe.stats()} control="
                   f"{'ON' if cursor.enabled else 'OFF'}" + (f" acc={tuple(round(v, 2) for v in f.acc)} "
                   f"gyro={tuple(round(v, 2) for v in f.gyro)} {'STILL' if r.still else 'MOVING'} "
-                  f"strength={r.strength:.2f} bias={tuple(round(b, 4) for b in pipe.cleaner.bias)}" if f else ""),
+                  f"strength={r.strength:.2f} bias={tuple(round(b, 4) for b in pipe.cleaner.bias)} "
+                  f"roll={u.roll:.1f} pitch={u.pitch:.1f}" if f else ""),
                   flush=True)
         if tick["n"] % 5 == 0:
             with pipe.lock:
@@ -173,18 +184,21 @@ def main():
             v_stream.set(("● streaming" if ok else "○ no data - tap Start in Gesture Capture on the watch")
                          + f"   {pipe.rate:.1f} frames/s   frames {pipe.count}   gaps {pipe.gaps}   {pipe.stats()}")
             if fr:
-                f, r = fr[-1]
+                f, r, u = fr[-1]
+                v_tilt.set(f"tilt  roll {u.roll:+6.1f}°  pitch {u.pitch:+6.1f}°")
                 lbl_still.config(text="● STILL" if r.still else "● MOVING", fg="green" if r.still else "#d06000")
                 bar["value"] = r.strength
                 v_strength.set(f"{r.strength:.2f}")
                 v_live.set("acc " + " ".join(f"{v:+6.2f}" for v in f.acc) + "   gyro " + " ".join(f"{v:+6.2f}" for v in f.gyro))
-                xs = [(x.t_ns - f.t_ns) / 1e9 for x, _ in fr]
+                xs = [(x.t_ns - f.t_ns) / 1e9 for x, *_ in fr]
                 for k in range(3):
-                    lines["acc", k].set_data(xs, [x.acc[k] for x, _ in fr])
-                    lines["gyro", k].set_data(xs, [x.gyro[k] for x, _ in fr])
-                    lines["acc_clean", k].set_data(xs, [c.acc_lp[k] for _, c in fr])
-                    lines["gyro_clean", k].set_data(xs, [c.gyro[k] for _, c in fr])
-                lines["tap"].set_data(xs, [c.tap for _, c in fr])
+                    lines["acc", k].set_data(xs, [x.acc[k] for x, *_ in fr])
+                    lines["gyro", k].set_data(xs, [x.gyro[k] for x, *_ in fr])
+                    lines["acc_clean", k].set_data(xs, [c.acc_lp[k] for _, c, _ in fr])
+                    lines["gyro_clean", k].set_data(xs, [c.gyro[k] for _, c, _ in fr])
+                lines["tap"].set_data(xs, [c.tap for _, c, _ in fr])
+                for k in range(3):
+                    lines["room", k].set_data(xs, [u.lin_room[k] for *_, u in fr])
                 for ax in axes:
                     ax.set_xlim(-5, 0)
                     ax.relim()
