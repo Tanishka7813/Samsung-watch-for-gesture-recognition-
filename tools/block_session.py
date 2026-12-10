@@ -516,7 +516,9 @@ def gui(args):
                 v_instr.set("Open Gesture Capture on the watch and tap Start")
             else:
                 st["t_start"] = st["t_start"] or time.monotonic()
-                v_prompt.set(f"Next: {label.replace('_', '-')}   (block {done + 1} of {n_blocks})")
+                action = proto.get("cursor_action", {}).get(label)
+                v_prompt.set(f"Next: {label.replace('_', '-')}" + (f"  (cursor {action})" if action else "")
+                             + f"   block {done + 1} of {n_blocks}")
                 v_big.set("watch")
                 lbl_big.config(fg="#1565c0")
                 v_instr.set(proto["instructions"].get(label, f"Perform {label} repeatedly until the block ends."))
@@ -688,7 +690,7 @@ def selftest():
     assert open(os.path.join(s.dir, "metadata", "segment_manifest.csv")).read() == before
     # time-compressed full protocol: 60 blocks, sequence repeats
     full = load_protocol(os.path.join(REPO, "protocols", "block_default.json"))
-    assert len(plan_blocks(full)) == 60 and plan_blocks(full)[9] == "FORWARD" and plan_blocks(full)[59] == "FORWARD_LEFT"
+    assert len(plan_blocks(full)) == 60 and plan_blocks(full)[10] == "FORWARD" and plan_blocks(full)[59] == "DOUBLE_TAP"
     s3, rep3 = run_session(root, {**full, "block_s": 0.25, "total_min": 0.25}, lambda i: {})
     man3 = list(csv.DictReader(open(os.path.join(s3.dir, "metadata", "segment_manifest.csv"))))
     assert [m["label"] for m in man3] == plan_blocks(full), "labels must follow the repeated sequence"

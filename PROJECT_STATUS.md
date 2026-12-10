@@ -90,7 +90,10 @@ Last updated: 2026-12-10 (block sessions added)
 
 **Tested, [SIMULATED] (GUI, unattended):** 10 × 3 s blocks with 1 s breaks. All 10 were OK, with 300 acc + 300 gyro samples each. Transition and break samples stayed out of the segments.
 
-**Open question to the user:** do FORWARD/BACKWARD mean away from/toward the body (the current assumption) or up/down?
+**Confirmed by the user (2026-12-10):**
+- FORWARD/BACKWARD = away from / toward the body, mapped to cursor UP/DOWN.
+- REST = STOP.
+- DOUBLE_TAP (thumb + index + middle, twice) = START, and is now in the default sequence (10 gestures × 6 = 60 blocks).
 
 **Pending:**
 - An end-to-end session with the physical watch, to confirm data comes from the watch, not the simulator.

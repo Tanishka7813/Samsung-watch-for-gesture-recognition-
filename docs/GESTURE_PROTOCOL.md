@@ -66,7 +66,22 @@ The demonstration is a drawn 3D hand model rendered with PIL. It uses no externa
 
 The default protocol is defined in `protocols/block_default.json`. It runs 60 blocks of 15 s, with this sequence repeating:
 
-FORWARD, BACKWARD, RIGHT, LEFT, FORWARD_RIGHT, FORWARD_LEFT, BACKWARD_RIGHT, BACKWARD_LEFT, REST.
+FORWARD, BACKWARD, RIGHT, LEFT, FORWARD_RIGHT, FORWARD_LEFT, BACKWARD_RIGHT, BACKWARD_LEFT, REST, DOUBLE_TAP.
+The ten gestures × 6 cycles = 60 blocks.
+
+**Gesture → cursor action** (confirmed 2026-12-10; stored as `cursor_action` in the protocol file):
+
+| Gesture label | Movement | Cursor action |
+|---|---|---|
+| FORWARD | whole forearm + hand forward, away from the body | UP |
+| BACKWARD | toward the body | DOWN |
+| RIGHT / LEFT | to the right / left | RIGHT / LEFT |
+| FORWARD_RIGHT / FORWARD_LEFT | diagonally forward and right / left | UP-RIGHT / UP-LEFT |
+| BACKWARD_RIGHT / BACKWARD_LEFT | diagonally backward and right / left | DOWN-RIGHT / DOWN-LEFT |
+| REST | relaxed, still hand | STOP |
+| DOUBLE_TAP | thumb against index + middle fingers, tapped twice | START (cursor control on) |
+
+This works like a mouse on a desk: pushing forward moves the cursor up.
 
 **Inside each block,** the participant repeats the gesture naturally. The number of repetitions is free.
 
@@ -81,7 +96,7 @@ FORWARD, BACKWARD, RIGHT, LEFT, FORWARD_RIGHT, FORWARD_LEFT, BACKWARD_RIGHT, BAC
 - **REST** is a labelled block: a relaxed, still hand.
 - **Breaks** and the demo/countdown preparation are **not** gestures and are never segmented.
 
-**FORWARD / BACKWARD** (current assumption, pending confirmation): the whole forearm and hand move away from the body (forward) or toward it (backward). The demonstration shows the hand moving away from or toward the viewer, so it gets smaller or larger. The diagonals combine this with right or left.
+**FORWARD / BACKWARD** (confirmed): the whole forearm and hand move away from the body (forward) or toward it (backward). The demonstration shows the hand moving away from or toward the viewer, so it gets smaller or larger. The diagonals combine this with right or left.
 
 **Labels without a demo.** A label that has no demonstration (any new UPPER_CASE label) is shown with its instruction text only.
 

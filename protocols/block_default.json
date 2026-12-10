@@ -1,11 +1,34 @@
 {
   "name": "block_default",
-  "description": "15-minute session of consecutive 15-second gesture blocks; the sequence repeats until the total is reached.",
+  "description": "15-minute session of consecutive 15-second gesture blocks; the 10-gesture sequence repeats 6 times.",
   "block_s": 15,
   "total_min": 15,
   "countdown_s": 3,
   "break_s": 0,
-  "sequence": ["FORWARD", "BACKWARD", "RIGHT", "LEFT", "FORWARD_RIGHT", "FORWARD_LEFT", "BACKWARD_RIGHT", "BACKWARD_LEFT", "REST"],
+  "sequence": [
+    "FORWARD",
+    "BACKWARD",
+    "RIGHT",
+    "LEFT",
+    "FORWARD_RIGHT",
+    "FORWARD_LEFT",
+    "BACKWARD_RIGHT",
+    "BACKWARD_LEFT",
+    "REST",
+    "DOUBLE_TAP"
+  ],
+  "cursor_action": {
+    "FORWARD": "UP",
+    "BACKWARD": "DOWN",
+    "RIGHT": "RIGHT",
+    "LEFT": "LEFT",
+    "FORWARD_RIGHT": "UP-RIGHT",
+    "FORWARD_LEFT": "UP-LEFT",
+    "BACKWARD_RIGHT": "DOWN-RIGHT",
+    "BACKWARD_LEFT": "DOWN-LEFT",
+    "REST": "STOP",
+    "DOUBLE_TAP": "START"
+  },
   "instructions": {
     "FORWARD": "Move your whole forearm and hand FORWARD (away from you), wrist straight. Repeat naturally until the block ends.",
     "BACKWARD": "Move your whole forearm and hand BACKWARD (toward you), wrist straight. Repeat naturally until the block ends.",
