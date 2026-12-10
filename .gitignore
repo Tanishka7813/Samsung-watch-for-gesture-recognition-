@@ -10,3 +10,12 @@ captures/
 data/
 .venv/
 __pycache__/
+# secrets / signing
+*.jks
+*.keystore
+.env
+*.env
+# misc
+*.log
+*.pyc
+.pytest_cache/

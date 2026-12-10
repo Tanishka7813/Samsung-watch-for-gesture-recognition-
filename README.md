@@ -1,0 +1,66 @@
+# Samsung Galaxy Watch gesture recognition and cursor control
+
+This project moves a PC cursor with wrist and hand gestures made while wearing a Samsung Galaxy Watch6 Classic (Wear OS).
+
+It has two parts:
+- **Watch app:** streams accelerometer and gyroscope data over Wi-Fi.
+- **Laptop tools:** receive the stream, collect labelled gesture data from participants and, in later phases, train a recognizer and drive the cursor.
+
+Gestures: Right, Left, Up, Down, the four diagonals, Double-tap, and None (no gesture).
+
+## Repository layout
+
+```
+app/              Wear OS app (Kotlin, Jetpack Compose for Wear OS)
+tools/            Laptop tools (Python)
+  receiver.py       live stream receiver: discovery, clock sync, loss/latency, live plot
+  collect.py        labelled data collection GUI (Phase 3)
+  check_dataset.py  dataset quality re-check
+  check_csv.py      quality check for CSVs recorded on the watch
+  fake_watch.py     protocol-accurate watch simulator (tests only)
+tests/            Python test runner (self-tests with the simulator)
+docs/             SETUP.md, ARCHITECTURE.md
+```
+
+## Quick start
+
+1. **Build and install the watch app.** See [docs/SETUP.md](docs/SETUP.md).
+2. **Set up the laptop tools:**
+   ```powershell
+   python -m venv .venv
+   .\.venv\Scripts\python -m pip install -r requirements.txt
+   ```
+3. **See the live stream:**
+   1. On the watch, open **Gesture Capture** and tap **Start**.
+   2. On the laptop, run:
+      ```powershell
+      .\.venv\Scripts\python tools\receiver.py --plot
+      ```
+4. **Collect labelled data:**
+   ```powershell
+   .\.venv\Scripts\python tools\collect.py
+   .\.venv\Scripts\python tools\check_dataset.py
+   ```
+5. **Run the tests:**
+   ```powershell
+   .\.venv\Scripts\python -m unittest discover tests
+   .\gradlew.bat testDebugUnitTest
+   ```
+
+The watch and the laptop must be on the same Wi-Fi network. ADB is only needed to install the app.
+
+## Roadmap
+
+| Phase | Content | Status |
+|---|---|---|
+| 1 | Wear OS sensor capture app | done, tested on the watch |
+| 2 | Live Wi-Fi streaming to the laptop | done, tested on the watch |
+| 3 | Labelled data collection app | built and self-tested; real-watch test pending |
+| 4 | Feature extraction and model training (ML) | planned |
+| 5 | Live recognition and cursor control | planned |
+
+See [PROJECT_STATUS.md](PROJECT_STATUS.md) for details, and [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for the protocol and data formats.
+
+## Data and privacy
+
+Recordings and participant data (`data/`) are never committed. Participants are identified only by anonymous IDs (P001, …), and no names are stored.

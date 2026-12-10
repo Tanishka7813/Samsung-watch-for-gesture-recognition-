@@ -2,7 +2,7 @@
 
     .venv\\Scripts\\python tools\\receiver.py            # find the watch by broadcast, record, print stats
     .venv\\Scripts\\python tools\\receiver.py --plot     # same + live plot of the last 5 s
-    .venv\\Scripts\\python tools\\receiver.py --watch 192.168.1.27   # unicast pings if broadcast is blocked
+    .venv\\Scripts\\python tools\\receiver.py --watch <watch-ip>  # unicast pings if broadcast is blocked
     .venv\\Scripts\\python tools\\receiver.py --selftest # fake watch on localhost, checks parsing/loss/latency
 
 Records data/stream/stream_<time>.csv: recv_ns,seq,sensor,timestamp_ns,laptop_ns,x,y,z

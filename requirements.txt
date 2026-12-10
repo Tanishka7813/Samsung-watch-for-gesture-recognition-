@@ -1,0 +1,3 @@
+# Laptop-side tools (tools/). Python 3.12; install into a venv:
+#   python -m venv .venv && .venv\Scripts\python -m pip install -r requirements.txt
+matplotlib==3.11.2
