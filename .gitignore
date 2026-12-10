@@ -19,3 +19,5 @@ __pycache__/
 *.log
 *.pyc
 .pytest_cache/
+# hybrid-control analysis outputs (derived from participant data)
+control/analysis/out/

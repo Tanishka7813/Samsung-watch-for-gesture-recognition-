@@ -20,6 +20,7 @@ tools/            Laptop tools (Python)
   check_dataset.py  dataset quality re-check
   check_csv.py      quality check for CSVs recorded on the watch
   fake_watch.py     protocol-accurate watch simulator (tests only)
+control/          hybrid mathematical (non-ML) cursor control - separate approach, see docs/HYBRID_CONTROL.md
 protocols/        block-session protocols (JSON: sequence, block length, total, breaks)
 tests/            Python test runner (self-tests with the simulator)
 docs/             SETUP.md, ARCHITECTURE.md, GESTURE_PROTOCOL.md
@@ -74,6 +75,7 @@ The watch and the laptop must be on the same Wi-Fi network. ADB is only needed t
 | 3 | Labelled data collection: 2 min per gesture with RELAX (default), 15 reps with RESET, 15-min blocks | built and tested with the simulated watch; real-watch test pending |
 | 4 | Feature extraction and model training (ML) | planned |
 | 5 | Live recognition and cursor control | planned |
+| H | Hybrid mathematical control (non-ML): fusion, calibration, FSM, fuzzy, adaptive | Step 0 (signal characterisation) done; see [docs/HYBRID_CONTROL.md](docs/HYBRID_CONTROL.md) |
 
 The gesture definitions and demonstrations are described in [docs/GESTURE_PROTOCOL.md](docs/GESTURE_PROTOCOL.md).
 

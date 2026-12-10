@@ -180,3 +180,24 @@ The gyroscope drives the cursor in 2D, so diagonals work. The classifier gates i
 - The sensor rate is capped at 100 Hz by the watch platform.
 - Wireless ADB drops when the watch screen sleeps. Streaming does not need ADB.
 - The first ~1 s of each recording is not streamed, because the watch is still waiting for the laptop's ping.
+
+## Hybrid mathematical control (non-ML approach, separate from data collection)
+
+The roadmap is in `docs/HYBRID_CONTROL.md`, with steps 0–9. The code lives in `control/`. The watch app, `tools/`, `protocols/` and the Phase 3 apps are not modified.
+
+**Step 0, signal characterisation (done 2026-12-10; real data: P002 blocks and P004 FORWARD repetitions):**
+- **Sampling:** 99.6 Hz, with occasional gaps over 50 ms from Wi-Fi loss.
+- **At rest:**
+  - gravity (2.60, −3.40, 8.85) m/s², so the watch sits tilted about 26° on the wrist
+  - accelerometer noise σ ≈ 0.06 m/s²
+  - gyroscope noise σ ≈ 0.015 rad/s; gyroscope bias ≈ 0.003 rad/s, which would drift about 10°/min if integrated
+- **The limits of pure acceleration mapping, shown on real data:**
+  - Double integration at rest drifts 18 m in 15 s with a 1° gravity error.
+  - A smooth reach has about 0 acceleration at peak speed.
+  - Each movement is a push followed by a brake.
+- **Movements:**
+  - Directions show clear gyroscope activity, 5–20× the noise.
+  - Movement power lies below about 13 Hz, so a low-pass cut-off of about 15 Hz fits.
+  - Raw watch axes do not map consistently to directions, so a body frame from fusion and calibration is required.
+- **Tests:** `tests/test_control.py`, which checks the maths on synthetic signals.
+- **Next:** Step 1, the live pipeline and safe cursor output, waiting for the user's go-ahead.
