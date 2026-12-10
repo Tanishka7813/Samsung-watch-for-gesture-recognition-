@@ -56,6 +56,8 @@ Last updated: 2026-12-10 (gesture demonstrations added)
 - 0 packets were lost.
 - The demo accuracy checks pass (`hand_demo.py --selftest`).
 
+**Fixed after the first real-watch attempt:** before the first demonstration, the window's lower half (demo, progress table and graphs) was blank. Tk was sizing the empty image area in characters instead of pixels. The idle hand is now shown from launch; checked at normal and maximised window sizes.
+
 **Not yet exercised in the GUI:** Redo and Skip while a demo is playing. The Collector logic for them is unit-tested.
 
 **Pending:**

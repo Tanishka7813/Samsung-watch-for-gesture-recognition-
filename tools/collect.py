@@ -310,7 +310,7 @@ def gui(args):
     from PIL import ImageTk
     stage = ttk.Frame(win, padding=(6, 4))
     stage.pack(fill="x")
-    demo_lbl = tk.Label(stage, bg="#fafaf8", width=hand_demo.W, height=hand_demo.H)
+    demo_lbl = tk.Label(stage, bg="#fafaf8")  # no width/height here: without an image Tk reads them as characters
     demo_lbl.pack(side="left")
     right = ttk.Frame(stage, padding=(16, 0))
     right.pack(side="left", fill="both", expand=True)
@@ -329,6 +329,10 @@ def gui(args):
 
     def hand():
         return v_wrist.get()  # the watch hand performs the gestures
+
+    show(hand_demo.render("none", 0.0, hand()))  # idle hand from launch, so the layout has its real size
+    v_wrist.trace_add("write", lambda *_: st["phase"] == "setup" and show(hand_demo.render("none", 0.0, hand())))
+    v_instr.set("Tap Start on the watch, choose the wrist, then click Start session")
 
     mid = ttk.Frame(win, padding=6)
     mid.pack(fill="both", expand=True)
