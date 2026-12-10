@@ -61,3 +61,29 @@ The demonstration is a drawn 3D hand model rendered with PIL. It uses no externa
 
 ![All demonstrations (final frame)](img/demo_sheet.png)
 ![The collector during a demonstration](img/collector_demo.png)
+
+## Block protocol (15-minute sessions)
+
+The default protocol is defined in `protocols/block_default.json`. It runs 60 blocks of 15 s, with this sequence repeating:
+
+FORWARD, BACKWARD, RIGHT, LEFT, FORWARD_RIGHT, FORWARD_LEFT, BACKWARD_RIGHT, BACKWARD_LEFT, REST.
+
+**Inside each block,** the participant repeats the gesture naturally. The number of repetitions is free.
+
+**Per block:**
+1. Name.
+2. Demonstration, played once.
+3. 3-2-1 countdown.
+4. GO, then 15 s of recording.
+5. Optional break.
+
+**REST vs breaks:**
+- **REST** is a labelled block: a relaxed, still hand.
+- **Breaks** and the demo/countdown preparation are **not** gestures and are never segmented.
+
+**FORWARD / BACKWARD** (current assumption, pending confirmation): the whole forearm and hand move away from the body (forward) or toward it (backward). The demonstration shows the hand moving away from or toward the viewer, so it gets smaller or larger. The diagonals combine this with right or left.
+
+**Labels without a demo.** A label that has no demonstration (any new UPPER_CASE label) is shown with its instruction text only.
+
+![All demonstrations](img/demo_sheet.png)
+![Block session window (simulated watch)](img/block_session.png)

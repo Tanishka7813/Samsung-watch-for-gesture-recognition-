@@ -43,6 +43,18 @@ PINCH = (0.95, 0.95, 0.55)         # index+middle flexion at the moment of conta
 
 DIRECTIONS = {"right": (1, 0), "left": (-1, 0), "up": (0, 1), "down": (0, -1),
               "up_right": (1, 1), "up_left": (-1, 1), "down_right": (1, -1), "down_left": (-1, -1)}
+# Forward = away from the participant's body, backward = toward it (ux, uz with +z toward the viewer).
+# Drawn as the hand moving away from / toward the camera: it shrinks / grows with perspective.
+DEPTH = {"forward": (0, -1), "backward": (0, 1), "forward_right": (1, -1), "forward_left": (-1, -1),
+         "backward_right": (1, 1), "backward_left": (-1, 1)}
+FOCAL = 500  # perspective distance for depth motion (model units)
+ALIASES = {"rest": "none"}
+
+
+def demo_label(label):
+    """Map a protocol label (e.g. 'FORWARD_RIGHT', 'REST') to a demo, or None if there is no demo for it."""
+    k = ALIASES.get(label.lower(), label.lower())
+    return k if k in DIRECTIONS or k in DEPTH or k in ("double_tap", "none") else None
 
 
 def smooth(t):
@@ -57,8 +69,13 @@ def duration(label):
 
 def pose(label, t):
     """offset (dx, dy) in model units, index/middle flexion 0..1 toward PINCH, thumb pinch 0..1."""
-    p = {"dx": 0.0, "dy": 0.0, "pinch": 0.0}
-    if label in DIRECTIONS:
+    p = {"dx": 0.0, "dy": 0.0, "dz": 0.0, "pinch": 0.0}
+    if label in DEPTH:
+        ux, uz = DEPTH[label]
+        n = math.hypot(ux, uz)
+        k = smooth((t - 0.5) / 1.0) * MOVE
+        p["dx"], p["dz"] = ux / n * k, uz / n * k
+    elif label in DIRECTIONS:
         ux, uy = DIRECTIONS[label]
         n = math.hypot(ux, uy)
         k = smooth((t - 0.5) / 1.0) * MOVE  # 0.5 s still, 1.0 s glide, then hold
@@ -121,7 +138,8 @@ def project(pt, p, mirror):
         xr = -xr
     xr += p["dx"]
     yr = y + p["dy"]
-    return (W / 2 + xr * SCALE, H * 0.52 - yr * SCALE, zr)
+    k = FOCAL / (FOCAL - p.get("dz", 0.0))  # perspective: nearer (toward the participant) = larger
+    return (W / 2 + xr * SCALE * k, H * 0.52 - yr * SCALE * k, zr + p.get("dz", 0.0))
 
 
 def shade(c, depth):
@@ -195,7 +213,7 @@ def draw_hand(img, p, hand, ghost=False):
 def render(label, t, hand="left", ghost_start=True):
     img = Image.new("RGB", (W * SS, H * SS), BG)
     p = pose(label, t)
-    if ghost_start and label in DIRECTIONS and (p["dx"] or p["dy"]):
+    if ghost_start and (label in DIRECTIONS or label in DEPTH) and (p["dx"] or p["dy"] or p["dz"]):
         draw_hand(img, pose(label, 0.0), hand, ghost=True)
     draw_hand(img, p, hand)
     return img.resize((W, H), Image.LANCZOS)
@@ -234,6 +252,19 @@ def selftest():
             a = project((0, 0, 0), p0, hand == "left"); b = project((0, 0, 0), p1, hand == "left")
             sx, sy = b[0] - a[0], -(b[1] - a[1])
             assert (sx > 0) == (ux > 0) and (sx < 0) == (ux < 0) and (sy > 0) == (uy > 0) and (sy < 0) == (uy < 0), (label, hand)
+    # depth gestures: forward shrinks (away), backward grows (toward), sideways part goes the right way
+    for hand in ("left", "right"):
+        for label, (ux, uz) in DEPTH.items():
+            p0, p1 = pose(label, 0), pose(label, duration(label))
+            a, b = project((0, 100, 0), p0, hand == "left"), project((0, 100, 0), p1, hand == "left")
+            size0 = abs(project((0, 100, 0), p0, False)[1] - project((0, -80, 0), p0, False)[1])
+            size1 = abs(project((0, 100, 0), p1, False)[1] - project((0, -80, 0), p1, False)[1])
+            assert (size1 < size0) == (uz < 0) and (size1 > size0) == (uz > 0), (label, size0, size1)
+            mid = (project((0, 0, 0), p1, hand == "left")[0] - project((0, 0, 0), p0, hand == "left")[0])
+            assert (mid > 0) == (ux > 0) and (mid < 0) == (ux < 0), (label, hand, mid)
+            assert model(pose(label, 1.0)) == model(pose(label, 0)), f"{label}: fingers moved"
+    assert demo_label("FORWARD_RIGHT") == "forward_right" and demo_label("REST") == "none"
+    assert demo_label("DOUBLE_TAP") == "double_tap" and demo_label("JUMP") is None
     # double tap: thumb tip meets index+middle tips exactly twice, no translation
     contacts, touching = 0, False
     for i in range(int(duration("double_tap") * 200) + 1):
@@ -250,14 +281,14 @@ def selftest():
     assert math.dist(model(pose("double_tap", 0))["thumb"][-1], mid) > 40  # clearly open at rest
     # none: nothing moves
     assert all(pose("none", t) == pose("none", 0) for t in (0.5, 1.0, 1.9))
-    for label in list(DIRECTIONS) + ["double_tap", "none"]:
+    for label in list(DIRECTIONS) + list(DEPTH) + ["double_tap", "none"]:
         render(label, duration(label) / 2, "right")
     print("hand_demo selftest OK")
 
 
 def preview(out_dir):
     os.makedirs(out_dir, exist_ok=True)
-    labels = list(DIRECTIONS) + ["double_tap", "none"]
+    labels = list(DIRECTIONS) + list(DEPTH) + ["double_tap", "none"]
     thumbs = []
     for label in labels:
         fr = frames(label, "left")
@@ -265,7 +296,7 @@ def preview(out_dir):
                    duration=int(2000 / FPS), loop=0)
         key = fr[int(len(fr) * (0.36 if label == "double_tap" else 0.99))]
         thumbs.append((label, key))
-    sheet = Image.new("RGB", (W // 2 * 5, (H // 2 + 24) * 2), (255, 255, 255))
+    sheet = Image.new("RGB", (W // 2 * 5, (H // 2 + 24) * ((len(thumbs) + 4) // 5)), (255, 255, 255))
     d = ImageDraw.Draw(sheet)
     for i, (label, im) in enumerate(thumbs):
         x, y = (i % 5) * W // 2, (i // 5) * (H // 2 + 24)

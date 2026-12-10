@@ -14,11 +14,13 @@ Gestures: Right, Left, Up, Down, the four diagonals, Double-tap, and None (no ge
 app/              Wear OS app (Kotlin, Jetpack Compose for Wear OS)
 tools/            Laptop tools (Python)
   receiver.py       live stream receiver: discovery, clock sync, loss/latency, live plot
-  collect.py        labelled data collection GUI (Phase 3)
+  collect.py        labelled data collection GUI, per repetition (Phase 3)
+  block_session.py  time-based block sessions (e.g. 15 min of 15 s blocks) + timestamp segmentation
   hand_demo.py      animated hand demonstrations shown before every rep
   check_dataset.py  dataset quality re-check
   check_csv.py      quality check for CSVs recorded on the watch
   fake_watch.py     protocol-accurate watch simulator (tests only)
+protocols/        block-session protocols (JSON: sequence, block length, total, breaks)
 tests/            Python test runner (self-tests with the simulator)
 docs/             SETUP.md, ARCHITECTURE.md, GESTURE_PROTOCOL.md
 ```
@@ -42,6 +44,10 @@ docs/             SETUP.md, ARCHITECTURE.md, GESTURE_PROTOCOL.md
    .\.venv\Scripts\python tools\collect.py
    .\.venv\Scripts\python tools\check_dataset.py
    ```
+   For a time-based session (15 min of 15 s blocks, output in `data\participants\`):
+   ```powershell
+   .\.venv\Scripts\python tools\block_session.py
+   ```
 5. **Run the tests:**
    ```powershell
    .\.venv\Scripts\python -m unittest discover tests
@@ -56,7 +62,7 @@ The watch and the laptop must be on the same Wi-Fi network. ADB is only needed t
 |---|---|---|
 | 1 | Wear OS sensor capture app | done, tested on the watch |
 | 2 | Live Wi-Fi streaming to the laptop | done, tested on the watch |
-| 3 | Labelled data collection app with hand demonstrations | built and tested with the simulated watch; real-watch test pending |
+| 3 | Labelled data collection: per-rep collector and 15-min block sessions, with hand demonstrations | built and tested with the simulated watch; real-watch test pending |
 | 4 | Feature extraction and model training (ML) | planned |
 | 5 | Live recognition and cursor control | planned |
 

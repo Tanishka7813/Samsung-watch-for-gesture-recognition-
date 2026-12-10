@@ -1,6 +1,6 @@
 # Project status
 
-Last updated: 2026-12-10 (gesture demonstrations added)
+Last updated: 2026-12-10 (block sessions added)
 
 ## Phase 1: watch sensor capture (done)
 
@@ -59,6 +59,38 @@ Last updated: 2026-12-10 (gesture demonstrations added)
 **Fixed after the first real-watch attempt:** before the first demonstration, the window's lower half (demo, progress table and graphs) was blank. Tk was sizing the empty image area in characters instead of pixels. The idle hand is now shown from launch; checked at normal and maximised window sizes.
 
 **Not yet exercised in the GUI:** Redo and Skip while a demo is playing. The Collector logic for them is unit-tested.
+
+**Built: block sessions (`tools/block_session.py`, `protocols/block_default.json`)**
+- Consecutive labelled blocks, by default 60 × 15 s = 15 min. The configurable sequence repeats until the total is reached.
+- Each block runs name → demo → 3-2-1 → GO → 15 s, with an optional break between blocks.
+- Block boundaries are recorded on the laptop monotonic clock and on watch sensor time, using a per-block clock offset.
+- After the session, the stream is de-duplicated, sorted and cut by timestamp.
+- Output: segments, a per-session manifest and quality report, a global manifest, and `combined_labelled.csv` (real sessions only).
+- Session folders are numbered and never overwritten.
+- New demos for FORWARD, BACKWARD and their diagonals: the hand moves away from or toward the viewer.
+
+**Tested, [SIMULATED] (`block_session.py --selftest`):**
+- 6 × 1 s blocks with injected faults. Results:
+
+| Fault | Result |
+|---|---|
+| none | OK |
+| 3 lost packets | WARN (lost=3) |
+| duplicated packets | WARN (198 duplicates removed, 100 samples kept) |
+| 150 ms dropout | WARN |
+| full dropout | FAIL |
+| none | OK |
+
+- Every segment row lies inside its block by watch timestamp.
+- The per-block offset matches the simulator's offset (within 5 ms).
+- Simulated sessions are excluded from `combined_labelled.csv`.
+- A second session became `session_002`, and an existing folder is refused.
+- Re-segmenting reproduces the same manifest.
+- A time-compressed 60-block run of the default protocol came out with labels in the repeated order: 60/60 OK.
+
+**Tested, [SIMULATED] (GUI, unattended):** 10 × 3 s blocks with 1 s breaks. All 10 were OK, with 300 acc + 300 gyro samples each. Transition and break samples stayed out of the segments.
+
+**Open question to the user:** do FORWARD/BACKWARD mean away from/toward the body (the current assumption) or up/down?
 
 **Pending:**
 - An end-to-end session with the physical watch, to confirm data comes from the watch, not the simulator.

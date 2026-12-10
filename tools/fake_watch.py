@@ -11,8 +11,9 @@ import math, random, socket, threading, time
 WATCH_OFFSET_NS = 987_654_321_000  # watch clock = laptop clock + this
 
 
-def run(stop, sock, drop=lambda seq: False, paused=lambda: False):
-    """sock: bound UDP socket (the watch's port 5006). drop(seq) -> True skips that packet; paused() -> True sends nothing."""
+def run(stop, sock, drop=lambda seq: False, paused=lambda: False, dup=lambda seq: False):
+    """sock: bound UDP socket (the watch's port 5006). drop(seq) -> True skips that packet; paused() -> True sends
+    nothing; dup(seq) -> True sends that packet twice (as UDP may)."""
     sock.settimeout(0.005)
     target, seq, t_next = None, 0, time.time_ns()
     while not stop.is_set():
@@ -34,7 +35,9 @@ def run(stop, sock, drop=lambda seq: False, paused=lambda: False):
                     lines.append(f"acc,{t + WATCH_OFFSET_NS},{math.sin(ph):.4f},{random.gauss(0, .05):.4f},9.8")
                     lines.append(f"gyro,{t + WATCH_OFFSET_NS},{2 * math.cos(ph):.4f},{random.gauss(0, .02):.4f},0.0")
                 if not drop(seq):
-                    sock.sendto((f"GWG1 {seq}\n" + "\n".join(lines) + "\n").encode(), target)
+                    pkt = (f"GWG1 {seq}\n" + "\n".join(lines) + "\n").encode()
+                    for _ in range(2 if dup(seq) else 1):
+                        sock.sendto(pkt, target)
                 seq += 1
             t_next += 20_000_000
 

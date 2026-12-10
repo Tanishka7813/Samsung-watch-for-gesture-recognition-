@@ -22,7 +22,7 @@ def now_ns():
 
 
 class Receiver:
-    def __init__(self, watch_ip=None, out_dir="data/stream", port=DATA_PORT, ctrl_port=CTRL_PORT, on_sample=None):
+    def __init__(self, watch_ip=None, out_dir="data/stream", port=DATA_PORT, ctrl_port=CTRL_PORT, on_sample=None, path=None):
         self.sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
         self.sock.setsockopt(socket.SOL_SOCKET, socket.SO_BROADCAST, 1)
         self.sock.bind(("0.0.0.0", port))
@@ -40,7 +40,7 @@ class Receiver:
         self.last_packet_ns = 0
         self.lock = threading.Lock()
         os.makedirs(out_dir, exist_ok=True)
-        self.path = os.path.join(out_dir, time.strftime("stream_%Y%m%d_%H%M%S.csv"))
+        self.path = path or os.path.join(out_dir, time.strftime("stream_%Y%m%d_%H%M%S.csv"))
         self.out = open(self.path, "w", buffering=1 << 16)
         self.out.write("recv_ns,seq,sensor,timestamp_ns,laptop_ns,x,y,z\n")
 
