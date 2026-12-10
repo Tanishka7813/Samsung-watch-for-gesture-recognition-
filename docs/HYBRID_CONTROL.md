@@ -15,7 +15,7 @@ Roadmap:
 | 0 | Characterise the signals *(done, below)* |
 | 1 | Live pipeline and safe cursor *(done)* |
 | 2 | Filtering and gravity removal *(done, live-checked, below)* |
-| 3 | Sensor fusion (orientation) *(built, below; live check pending)* |
+| 3 | Sensor fusion (orientation) *(done, live-checked, below)* |
 | 4 | Personal calibration |
 | 5 | Direction FSM |
 | 6 | Cursor mapping: acceleration, gyroscope, hybrid |
@@ -340,3 +340,17 @@ Run with Control OFF and the test pattern off the whole time (confirmed in the l
 - **Direction preview (not direction detection):** the first-push direction per movement in the room frame was computed, but there are only 1–8 separate movements per direction (repetitions run into each other without a STILL pause), so it is inconclusive. Step 4's calibration recording, with a pause between repetitions, is needed for that.
 
 **Dashboard:** tilt (roll, pitch) and a fourth graph: movement acceleration in the room frame (forward = heading at last rest, left, up). In a replay, a ≈ 90° wrist rotation (acc y swinging to −10 m/s²) shows as only ±3 m/s² in the room frame. The console log adds roll and pitch.
+
+### 3.x Live check with the physical watch (2026-12-10)
+
+Watch worn, Control OFF throughout. Sequence: rest, slow wrist turn of about 45° (and larger turns while repositioning), held, forearm forward/back, rest, DOUBLE_TAP.
+
+| Measure | Result |
+|---|---|
+| Duration | 220 s, 21 868 frames, 100 fps, 0 gaps, latency median 14 ms |
+| Tilt readout | followed the wrist: roll from about −130° to +50° |
+| Fake acceleration during wrist turns (\|lin\| median per 5 s window) | **Step 2 (gravity frozen): 4–13 m/s²; Step 3 (fusion): 0.4–0.7 m/s²** |
+| Held still at a new tilt (45°–90°) | STILL 85–100 %, \|lin\| ≈ 0.05–0.1 m/s² |
+| DOUBLE_TAP | visible tap-path spikes of 3–4 m/s² |
+
+**Verdict:** fusion removes gravity through wrist turns of up to ≈ 130°, where Step 2 left up to 18 m/s² of fake movement. Step 3 works with the real watch.

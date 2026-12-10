@@ -219,4 +219,5 @@ The roadmap is in `docs/HYBRID_CONTROL.md`, with steps 0–9. The code lives in 
 - **Tested:** 4 synthetic tests (rotation following, 20° turn during a hard movement, wrong start tilt, room-frame push); all 27 tests pass.
 - **Real recordings** (`control/analysis/fusion_check.py`): fake acceleration when a movement ends, p95 3.09 → 0.80 and 2.25 → 1.28 m/s² vs Step 2. The direction preview is inconclusive (too few separated movements).
 - **Dashboard:** tilt readout and a room-frame acceleration graph.
-- **Next:** live check of Step 3 with the watch, then (after approval) Step 4, personal calibration.
+- **Live check with the watch (2026-12-10, done):** 220 s at 100 fps, 0 gaps. Tilt followed the wrist (roll −130° to +50°). During wrist turns the fake movement acceleration was 4–13 m/s² with Step 2's frozen gravity and 0.4–0.7 m/s² with fusion. Held still at a new tilt: STILL 85–100 %, |lin| ≈ 0.05–0.1 m/s². **Step 3 works.**
+- **Next:** Step 4, personal calibration (plan to be approved first).

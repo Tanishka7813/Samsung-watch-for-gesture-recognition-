@@ -75,7 +75,7 @@ The watch and the laptop must be on the same Wi-Fi network. ADB is only needed t
 | 3 | Labelled data collection: 2 min per gesture with RELAX (default), 15 reps with RESET, 15-min blocks | built and tested with the simulated watch; real-watch test pending |
 | 4 | Feature extraction and model training (ML) | planned |
 | 5 | Live recognition and cursor control | planned |
-| H | Hybrid mathematical control (non-ML): fusion, calibration, FSM, fuzzy, adaptive | Steps 0–1 done (live pipeline, safe cursor); Step 2 (signal cleaning) done and live-checked; Step 3 (sensor fusion) built, live check pending; see [docs/HYBRID_CONTROL.md](docs/HYBRID_CONTROL.md) |
+| H | Hybrid mathematical control (non-ML): fusion, calibration, FSM, fuzzy, adaptive | Steps 0–1 done (live pipeline, safe cursor); Step 2 (signal cleaning) done and live-checked; Step 3 (sensor fusion) done and live-checked; see [docs/HYBRID_CONTROL.md](docs/HYBRID_CONTROL.md) |
 
 The gesture definitions and demonstrations are described in [docs/GESTURE_PROTOCOL.md](docs/GESTURE_PROTOCOL.md).
 
