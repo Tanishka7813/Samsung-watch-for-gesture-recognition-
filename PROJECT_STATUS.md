@@ -211,4 +211,6 @@ The roadmap is in `docs/HYBRID_CONTROL.md`, with steps 0–9. The code lives in 
 - **Checked on the real hybrid recordings** (`control/analysis/clean_check.py`): REST 93.6 % STILL in the still run; movements 83–100 % MOVING in that run; DOUBLE_TAP 4.2 m/s² in the tap path vs 0.4–0.6 for arm movements; learnt bias ~0.01 rad/s as in Step 0.
 - **Tested:** 5 new synthetic tests (filter response, bias, hysteresis at a new tilt, tap impulse, gap reset); all 22 tests pass.
 - **Known limit:** with gravity frozen during a movement, wrist rotation pollutes the movement acceleration; Step 3 fusion fixes this.
-- **Next:** live check of Step 2 with the watch, then Step 3, sensor fusion.
+- **Live check with the watch (2026-12-10, done):** 142 s, 100 fps, 0 gaps, latency median 14 ms. STILL at rest, MOVING during forearm movements and back to STILL within ~0.2 s, DOUBLE_TAP gives clear 5–7.5 m/s² spikes in the tap path. Control stayed OFF.
+- **Bug fixed after the live check:** gravity size was taken from the first sample, so a stream starting mid-movement never showed STILL; now compared with standard gravity 9.81 m/s², with a regression test.
+- **Next:** Step 3, sensor fusion (orientation).

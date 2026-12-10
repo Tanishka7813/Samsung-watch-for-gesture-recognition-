@@ -14,7 +14,7 @@ Roadmap:
 |---|---|
 | 0 | Characterise the signals *(done, below)* |
 | 1 | Live pipeline and safe cursor *(done)* |
-| 2 | Filtering and gravity removal *(built, below; live check pending)* |
+| 2 | Filtering and gravity removal *(done, live-checked, below)* |
 | 3 | Sensor fusion (orientation) |
 | 4 | Personal calibration |
 | 5 | Direction FSM |
@@ -250,7 +250,7 @@ Unity gain at DC, −3 dB at 15 Hz, a 5 Hz movement passes (> 0.9) and 40 Hz is 
 **2. Tap path.** tap = |a_raw − a_lp|, the part above ~15 Hz. DOUBLE_TAP lives up to ~42 Hz (Step 0), so the movement filter would smear it; this second path keeps it for the later tap detector.
 
 **3. STILL / MOVING detector** (hysteresis, thresholds ≈ 4σ of the Step 0 noise):
-- d = | |a_lp| − |g| |, the tilt-independent acceleration change, and ω = |gyro − bias|.
+- d = | |a_lp| − 9.81 |, the tilt-independent acceleration change (standard gravity; this watch reads 9.83 at rest), and ω = |gyro − bias|.
 - STILL → MOVING at once when d > 0.3 m/s², |a_lp − g| > 0.3 m/s² (a push across gravity barely changes |a|) or ω > 0.1 rad/s.
 - MOVING → STILL only after **150 ms** with d < 0.3 and ω < 0.1. Only tilt-independent checks are used here, because the hand usually ends a movement at a new tilt and g is then out of date.
 
@@ -285,3 +285,19 @@ Unity gain at DC, −3 dB at 15 Hz, a 5 Hz movement passes (> 0.9) and 40 Hz is 
 **Tests** (`tests/test_control.py`, `Step2CleanTests`, synthetic 100 Hz frames): 5 Hz passes and 40 Hz is cut; the bias is learnt and removed; still → push → still at a **new tilt** with no flicker, gravity re-learnt; a tap impulse survives in the tap path; a gap restarts the filters and the still detection.
 
 **Live check (to do with the user):** run `python -m control.app` with the watch streaming. Expected: STILL with the hand resting, MOVING during each movement and back to STILL within ~0.2 s after, the strength bar following the movement size, and clear spikes in the tap path for DOUBLE_TAP.
+
+### 2.x Live check with the physical watch (2026-12-10)
+
+Run with Control OFF and the test pattern off the whole time (confirmed in the log). Sequence: rest, forearm forward/back ×5, rest, DOUBLE_TAP ×3, rest.
+
+| Measure | Result |
+|---|---|
+| Duration | 142 s, 14 134 frames, 100 fps, 0 gaps |
+| Latency | median 14 ms, p95 ≈ 23 ms |
+| Resting | STILL, strength 0.00 |
+| Forearm movements | MOVING (strength 0.2–1.0), back to STILL ≈ 0.2 s after stopping |
+| DOUBLE_TAP | clear paired spikes of 5–7.5 m/s² in the tap path vs ≈ 0.5–1 m/s² for arm movement |
+
+**Bug found and fixed:** |g| was taken from the first sample. When the stream starts mid-movement (here |a| = 9.47), d never drops below 0.3 and STILL never appears; replaying this recording from its first sample gave MOVING for all 142 s. The detector now compares |a_lp| with standard gravity (9.81 m/s²). Regression test: `test_still_found_when_stream_starts_mid_movement`. The recording checks above changed by under 3 points.
+
+**Note for Step 4:** while resting, small hand motions above 0.1 rad/s give brief MOVING blips; personal calibration will tune the thresholds.

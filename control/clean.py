@@ -18,6 +18,7 @@ GYRO_MOVE = 0.1    # rad/s, ~4x the gyro noise vector norm (Step 0)
 STILL_HOLD = 0.15  # s below both thresholds before STILL (no flicker)
 BIAS_TAU = 2.0     # s, gyro-bias running average while still
 GRAV_TAU = 0.3     # s, gravity running average while still
+G = 9.81           # m/s², standard gravity (this watch reads 9.83 at rest); not learnt from the first sample, which may be mid-movement
 # strength scale: p95 while MOVING in the hybrid recordings, of ||a|-|g|| (m/s²) and |gyro| (rad/s)
 ACC_STRONG, GYRO_STRONG = 1.0, 1.2
 
@@ -73,7 +74,7 @@ class Cleaner:
             self.g = list(a)
         tap = _norm([r - v for r, v in zip(f.acc, a)])
         lin = [v - g for v, g in zip(a, self.g)]
-        dev = abs(_norm(a) - _norm(self.g))  # tilt-independent: a still hand at any new tilt reads |a| = |g|
+        dev = abs(_norm(a) - G)  # tilt-independent: a still hand at any tilt reads |a| = g
         wn = _norm(w)
 
         if self.still:

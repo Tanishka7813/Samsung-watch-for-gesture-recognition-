@@ -277,6 +277,11 @@ class Step2CleanTests(unittest.TestCase):
         self.assertTrue(max(r.strength for r in out) > 0.5)
         self.assertAlmostEqual(c.g[0], tilted[0], delta=0.1)  # gravity re-learnt at the new tilt
 
+    def test_still_found_when_stream_starts_mid_movement(self):
+        # live bug 2026-12-10: the first sample was taken mid-movement (|a| = 9.47), so STILL never appeared
+        _, out = self._run(lambda t: (3.92, -0.58, 8.59) if t < 0.3 else self.G, seconds=2)
+        self.assertTrue(out[-1].still)
+
     def test_tap_path_keeps_impulse(self):
         _, out = self._run(lambda t: (self.G[0] + (3.0 if round(t * 100) == 300 else 0.0), *self.G[1:]), seconds=4)
         self.assertGreater(out[300].tap, 2.0)                                      # spike survives in the tap path
