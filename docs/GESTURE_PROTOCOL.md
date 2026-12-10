@@ -160,14 +160,15 @@ The protocol is defined in `protocols/gesture_timed.json`, and `tools/block_sess
 - **Incomplete gestures:** a gesture with fewer than **15 valid** repetitions at the end of its 2 minutes is flagged **INCOMPLETE**. The flag appears in `quality_report.json` (`gesture_completion`, `incomplete_gestures`) and in the end-of-session summary.
 - **Watch disconnects:** the gesture's clock pauses while the watch is disconnected.
 
-**Participant screen.** After *Start session*, the screen shows **only one large word**:
-- the gesture name (FORWARD, BACKWARD, RIGHT, LEFT, FORWARD + RIGHT, …), or
-- **RELAX**, or
-- **REST**.
+**Screen.** The timed mode uses the full collection dashboard; this was restored on 2026-12-10 after a short-lived text-only view. It shows:
+- **Session information:** participant ID, session, gesture *k*/9, gesture and session time.
+- **Live readings:** the stream status, the latest acc and gyro x/y/z, and live acc and gyro graphs.
+- **Demonstration area:** the hand demonstration, showing the gesture being collected.
+- **Collection state:** the progress bar, the ● REC indicator, CURRENT GESTURE, REPETITION *n* (valid *v* of min 15), the STATUS line and the instruction text.
 
-There are no countdowns, timers, counters or sensor information. A short beep marks each repetition, and Esc ends the session early.
+Only the **central instruction** changes with the workflow: **FORWARD** (red while recording), **RELAX** (green), FORWARD again, then BACKWARD, and so on. A short beep marks each repetition.
 
-**Hand demonstration.** It is **off by default** (`"show_demo": false`). When set to `true`, it plays **once, before the first repetition of each gesture**.
+**Hand demonstration.** It is **on** (`"show_demo": true`). It plays **once, before the first repetition of each gesture**; the gesture's hand image then stays visible in the demonstration area. Set `"show_demo": false` to skip the animation.
 
 **REST vs RELAX:**
 - **REST** is a gesture class. Its 3-s repetitions run back to back for 2 minutes with no RELAX between them, about 40 repetitions.
@@ -182,4 +183,5 @@ There are no countdowns, timers, counters or sensor information. A short beep ma
 
 **Configuration.** These values are set in the protocol file: `gesture_s`, `active_s`, `relax_s`, `min_reps`, `rest_active_s`, `rest_relax_s`, `lead_in_s`, `show_demo`, `beep` and `sequence`.
 
-![Participant view (simulated watch)](img/timed_participant_view.png)
+![Timed mode during FORWARD (simulated watch)](img/timed_dashboard_forward.png)
+![Timed mode during RELAX (simulated watch)](img/timed_dashboard_relax.png)

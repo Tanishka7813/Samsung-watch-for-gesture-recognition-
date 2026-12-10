@@ -9,7 +9,7 @@
   "rest_active_s": 3.0,
   "rest_relax_s": 0,
   "lead_in_s": 0.8,
-  "show_demo": false,
+  "show_demo": true,
   "beep": true,
   "relax_label": "RELAX",
   "sequence": [

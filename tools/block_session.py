@@ -506,6 +506,10 @@ def gui(args):
                           f"Session: -    Block: 0 / {n_blocks}    Completed: 0    "
                           f"Recorded 00:00 / {int(proto['total_min'] * 60) // 60:02d}:{int(proto['total_min'] * 60) % 60:02d}    Elapsed 00:00")
     tk.Label(info, textvariable=v_info, font=("Segoe UI", 12)).pack(side="left")
+    v_live = tk.StringVar(value="Live readings: -")
+    live_row = ttk.Frame(win, padding=(8, 0))
+    live_row.pack(fill="x", after=info)
+    tk.Label(live_row, textvariable=v_live, font=("Consolas", 11), fg="#455a64").pack(side="left")
     v_rec = tk.StringVar(value="○ not recording")
     lbl_rec = tk.Label(info, textvariable=v_rec, font=("Segoe UI", 14, "bold"), fg="gray")
     lbl_rec.pack(side="right")
@@ -522,7 +526,7 @@ def gui(args):
     tk.Label(right, textvariable=v_repl, font=("Segoe UI", 22, "bold")).pack()
     lbl_stat = tk.Label(right, textvariable=v_stat, font=("Segoe UI", 18, "bold"), fg="#37474f", wraplength=640)
     lbl_stat.pack()
-    lbl_big = tk.Label(right, textvariable=v_big, font=("Segoe UI", 64, "bold"), fg="#1565c0")
+    lbl_big = tk.Label(right, textvariable=v_big, font=("Segoe UI", 64, "bold"), fg="#1565c0", wraplength=660)
     lbl_big.pack()
     tk.Label(right, textvariable=v_instr, font=("Segoe UI", 13), wraplength=620).pack()
     bar = ttk.Progressbar(right, length=480, maximum=1000)
@@ -541,22 +545,9 @@ def gui(args):
         ax.legend(loc="upper left", fontsize=8)
     canvas = FigureCanvasTkAgg(fig, master=win)
     canvas.get_tk_widget().pack(fill="both", expand=True, padx=6, pady=4)
-    # participant view (timed mode): one huge word, nothing else; operator widgets are hidden during the session
-    pview = tk.Frame(win, bg="white")
-    v_word = tk.StringVar(value="")
-    lbl_word = tk.Label(pview, textvariable=v_word, font=("Segoe UI", 110, "bold"), bg="white", fg="#111")
-    pdemo = tk.Label(pview, bg="white")
-    lbl_word.pack(expand=True)
-
-    def participant_view():
-        for w in (top, btns, info, stage, canvas.get_tk_widget()):
-            w.pack_forget()
-        pview.pack(fill="both", expand=True)
-        win.bind("<Escape>", lambda e: end_early())
-
-    def word(text, color="#111"):
-        v_word.set(text)
-        lbl_word.config(fg=color)
+    def word(text, color="#111"):  # the central gesture instruction on the dashboard (timed mode)
+        v_big.set(text)
+        lbl_big.config(fg=color)
 
     def show(img):
         st["photo"] = ImageTk.PhotoImage(img)
@@ -601,8 +592,8 @@ def gui(args):
         b_pause.config(state="normal")
         b_end.config(state="normal")
         if TIMED:
-            participant_view()
             word("PLEASE WAIT", "#9e9e9e")
+            b_pause.config(state="disabled")  # timed mode runs on its clock; use End session early to stop
         set_phase("wait")
 
     def toggle_pause():
@@ -797,27 +788,55 @@ def gui(args):
         elif ph == "r_completed" and el >= proto["completed_s"]:
             set_phase("wait")
 
-    # --- timed mode: GESTURE -> RELAX -> same gesture ... for gesture_s each; only the word is shown ---
+    # --- timed mode: GESTURE -> RELAX -> same gesture ... for gesture_s each, on the full dashboard ---
     def tdisp(g):
         return proto["display"].get(g, g.replace("_", " + "))
 
+    def t_header(s, it):
+        g = it["gesture"]
+        v_prompt.set(f"CURRENT GESTURE: {tdisp(g)}")
+        v_repl.set(f"REPETITION {it['rep']}   ·   valid {sched.valid[g]} of min {proto['min_reps']}")
+        v_instr.set(proto["instructions"].get(g, f"Perform {tdisp(g)}."))
+
+    def t_gesture_image(g):
+        key = hand_demo.demo_label(g)
+        show(hand_demo.render(key, 0.0, v_wrist.get(), ghost_start=False) if key
+             else hand_demo.render("none", 0.0, v_wrist.get()))
+
     def t_begin(s, it):
         st["blk"] = s.begin_block()
+        t_header(s, it)
         if it["kind"] == "RELAX":
             word(proto["relax_label"], "#2e7d32")
+            v_stat.set("STATUS: RELAX – short break, then the same gesture again")
+            lbl_stat.config(fg="#2e7d32")
+            v_rec.set(f"● REC  RELAX (after {tdisp(it['gesture'])} {it['rep']})")
             set_phase("t_relax")
         else:
-            word(tdisp(it["gesture"]))
+            word(tdisp(it["gesture"]), "#c62828")
+            v_stat.set(f"STATUS: RECORDING – PERFORM {tdisp(it['gesture'])}")
+            lbl_stat.config(fg="#c62828")
+            v_rec.set(f"● REC  {tdisp(it['gesture'])} {it['rep']}")
             if proto["beep"] and not (it["gesture"] in proto["rest_labels"] and it["rep"] > 1):
                 beep(1000)  # REST repetitions run back to back: beep only when REST starts
             set_phase("t_active")
+        lbl_rec.config(fg="red")
 
     def timed_step(s, ok, el, ph):
         now = time.monotonic()
+        g = sched.gesture()
+        if g and st["t_start"]:
+            used = now - sched.g_start if sched.g_start is not None else 0
+            v_info.set(f"Participant: {s.pid}    Session: {s.session}    Gesture {sched.gi + 1} / {len(proto['sequence'])}: "
+                       f"{tdisp(g)}    Gesture time {mmss(used)} / {mmss(proto['gesture_s'])}    "
+                       f"Session {mmss(now - st['t_start'])} / {mmss(proto['gesture_s'] * len(proto['sequence']))}")
+            bar["value"] = min(1000, used / proto["gesture_s"] * 1000)
         if ph == "wait":
             if not ok:  # pause this gesture's clock while the watch is not streaming
                 st.setdefault("dc_since", now)
                 word("PLEASE WAIT", "#9e9e9e")
+                v_stat.set("STATUS: WAITING FOR WATCH DATA (gesture clock paused)")
+                lbl_stat.config(fg="#9e9e9e")
                 return
             if "dc_since" in st:
                 sched.shift(now - st.pop("dc_since"))
@@ -829,29 +848,35 @@ def gui(args):
             if it["kind"] == "RELAX":
                 t_begin(s, it)
                 return
-            word(tdisp(it["gesture"]))
             st["it"] = it
+            st["t_start"] = st["t_start"] or now
+            t_header(s, it)
+            word(tdisp(it["gesture"]), "#1565c0")
+            v_rec.set("○ not recording")
+            lbl_rec.config(fg="gray")
             s.mark("start", "transition", len(s.blocks) + 1, it["gesture"])
             key = hand_demo.demo_label(it["gesture"])
             if proto["show_demo"] and it["rep"] == 1 and key:
                 st["demo"] = {"key": key, "dur": hand_demo.duration(key)}
-                pdemo.pack(before=lbl_word, pady=(20, 0))
+                v_stat.set("STATUS: DEMONSTRATION")
+                lbl_stat.config(fg="#1565c0")
                 set_phase("t_demo")
             else:
+                t_gesture_image(it["gesture"])
+                v_stat.set(f"STATUS: GET READY – {tdisp(it['gesture'])}")
+                lbl_stat.config(fg="#1565c0")
                 set_phase("t_lead")
         elif ph == "t_demo":
             dm = st["demo"]
             if el < dm["dur"]:
-                img = hand_demo.render(dm["key"], el, v_wrist.get())
-                st["pphoto"] = ImageTk.PhotoImage(img)
-                pdemo.config(image=st["pphoto"])
+                show(hand_demo.render(dm["key"], el, v_wrist.get()))
             elif el >= dm["dur"] + 0.5:
-                pdemo.pack_forget()
+                t_gesture_image(st["it"]["gesture"])
                 set_phase("t_lead")
         elif ph == "t_lead" and el >= st["it"]["lead_in_s"]:
             s.mark("end", "transition", len(s.blocks) + 1, st["it"]["gesture"])
             t_begin(s, st["it"])
-        elif ph in ("t_active", "t_relax"):
+        elif ph in ("t_active", "t_relax") and st["blk"]:
             b = st["blk"]
             if now_ns() >= b["end_laptop_ns"]:
                 s.end_block(b)
@@ -871,7 +896,7 @@ def gui(args):
 
     def _tick():
         s = st["s"]
-        if not s:
+        if not s or st.get("closed"):
             return
         ok, stats = s.watch_status()
         if ok and s.rx.watch and not s.rx.watch.startswith("127.") and not st.get("ip_saved"):
@@ -985,6 +1010,10 @@ def gui(args):
             return
         pts = s.recent(5)
         tnow = now_ns()
+        last = {p[1]: p for p in pts}  # latest sample per sensor
+        if last:
+            v_live.set("Live  " + "     ".join(f"{sn} x {last[sn][2]:+6.2f}  y {last[sn][3]:+6.2f}  z {last[sn][4]:+6.2f}"
+                                   for sn in ("acc", "gyro") if sn in last))
         for sn, ax in zip(("acc", "gyro"), axes):
             sp = [p for p in pts if p[1] == sn]
             xs = [(p[0] - tnow) / 1e9 for p in sp]

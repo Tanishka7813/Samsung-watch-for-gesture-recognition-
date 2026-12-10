@@ -143,8 +143,8 @@ The session ran end to end:
 - The next gesture starts only after the allocation ends.
 - At least 15 valid repetitions are required (≥ 80 % watch data); otherwise the gesture is flagged **INCOMPLETE**.
 - REST: 3-s repetitions back to back, with no RELAX in between.
-- The participant screen shows only the gesture word or RELAX.
-- The hand demonstration is optional and off by default.
+- Runs on the full dashboard (restored on the user's request): participant info, live readings and graphs, demonstration area, status, and the central instruction FORWARD / RELAX.
+- The hand demonstration is on and plays once per gesture; it can be switched off with `show_demo`.
 - The gesture's clock pauses while the watch is disconnected.
 
 **Tested, [SIMULATED] (`--selftest`):** all 9 gestures with the allocation compressed to 7 s.
@@ -155,7 +155,11 @@ The session ran end to end:
 - Labels, `kind` and `rep` are correct on every row; the metadata records the time used per gesture.
 - **Dropout:** with every second packet lost during FORWARD, FORWARD was flagged **INCOMPLETE** (0 valid) and REST was complete.
 
-**Tested, [SIMULATED] (GUI, unattended):** the participant view showed only the word, as intended.
+**Tested, [SIMULATED] (GUI, unattended), after restoring the dashboard:**
+- Frames captured during FORWARD and during RELAX showed every dashboard part: participant info, live readings, graphs, demonstration and status.
+- The timed run completed: 3 gestures complete, 2 RELAX intervals.
+- A block-mode run completed: 4/4 blocks OK.
+- A session closed mid-repetition no longer raises an error.
 
 **Pending:**
 - Timed mode with the physical watch
