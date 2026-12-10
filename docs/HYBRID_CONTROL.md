@@ -207,3 +207,29 @@ Later steps reset their integrators when `gap` is set instead of integrating acr
 | Test pattern | draws the square when control is ON; does nothing when control is OFF |
 
 **Verdict:** the live pipeline and safe cursor output work with the real watch.
+
+### 1.y Test-pattern fix after the live check (2026-12-10)
+
+**Problems reported:**
+- The test pattern moved the cursor by itself.
+- It moved far too fast.
+
+**Causes found:**
+1. **Too fast:**
+   - The cursor was moved with *relative* `SendInput` mouse events. Windows applies "Enhance pointer precision" (mouse acceleration) to these; it is on on this laptop (`MouseSpeed=1`). So each event was enlarged beyond the requested pixels, and the larger the event, the larger the enlargement.
+   - The nominal speed was also high: 300 px/s, a full side in 1 s.
+   - Irregular UI ticks (graph redraws) made some steps bigger, and so more accelerated.
+2. **Moved "regardless of the hand":**
+   - The test pattern is an automated driver test that never uses the watch. This was not labelled clearly.
+   - Pressing it while control was OFF still started its timer, so turning F8 on within the next few seconds made the cursor move "by itself".
+   - F8-off did not cancel it, so F8-on resumed it mid-square.
+
+**Fixes (`control/cursor.py`, `control/app.py`):**
+- **Exact cursor moves:** the cursor is moved by exact pixels (`GetCursorPos` + `SetCursorPos`), so Windows pointer speed and acceleration no longer apply.
+- **Clear label:** the pattern sits in a box labelled "Automated cursor-driver test – NOT hand control (the watch is not used)".
+- **Slower and adjustable:** the default speed is **80 px/s** (200 px square, 2.5 s per side). A slider sets 20–400 px/s, never above the 2 500 px/s cap. A UI stall advances at most 50 ms, so no jumps.
+- **Safe start and stop:**
+  - The pattern **refuses to start while control is OFF**.
+  - **F8 off, F9 or "Stop test pattern" cancels it at once and for good;** it never resumes, and a new start is needed.
+  - Any movement while control is OFF is still blocked in the cursor driver itself.
+- **Tests:** 6 new tests cover the slow default and clamped slider, refusal while OFF, F9 stop without resume, F8-off stop, the stop button, square closure, and the stall cap.

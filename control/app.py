@@ -5,14 +5,15 @@
     .venv\\Scripts\\python -m control.app --replay data\\participants\\P002\\session_001\\raw\\sensor_stream.csv
 
 Shows stream rate, gaps, end-to-end latency (watch sample time -> cursor update on the laptop clock), the
-latest acc/gyro values and live graphs. "Test pattern" moves the cursor in a square to verify output;
-the cursor ONLY moves while control is enabled with F8 (F9 = emergency stop). Uses UDP port 5005 like the
+latest acc/gyro values and live graphs. "Test pattern" is an AUTOMATED cursor-driver test (a slow square,
+adjustable speed) - it does not use the watch or the hand. The cursor ONLY moves while control is enabled
+with F8; F8 off or F9 (emergency stop) cancels the test pattern immediately and for good. Uses UDP port 5005 like the
 data-collection apps, so run one at a time.
 """
 import argparse, collections, os, statistics, threading, time
 
 from control.stream import LiveSource, replay_frames, now_ns, REPO
-from control.cursor import Cursor, test_pattern_velocity
+from control.cursor import Cursor, TestPattern
 
 
 class Pipeline:
@@ -59,6 +60,7 @@ def main():
 
     pipe = Pipeline()
     cursor = Cursor()
+    pattern = TestPattern(cursor)
     src = None
     if a.replay:
         frames = replay_frames(a.replay)
@@ -78,10 +80,30 @@ def main():
         tk.Label(win, textvariable=v, font=font, anchor="w").pack(fill="x", padx=8)
     lbl_ctrl = tk.Label(win, textvariable=v_ctrl, font=("Segoe UI", 16, "bold"), fg="gray")
     lbl_ctrl.pack(pady=4)
-    pattern = {"t0": None}
-    ttk.Button(win, text="Test pattern (cursor square, needs control ON)",
-               command=lambda: (pattern.update(t0=time.monotonic()), print("LOG test pattern pressed, control",
-                                "ON" if cursor.enabled else "OFF", flush=True))).pack()
+    box = tk.LabelFrame(win, text=" Automated cursor-driver test – NOT hand control (the watch is not used) ",
+                        font=("Segoe UI", 10, "bold"), fg="#a05000")
+    box.pack(pady=4)
+    v_pat = tk.StringVar(value="idle")
+    v_speed = tk.DoubleVar(value=TestPattern.DEFAULT_SPEED)
+
+    def start_pattern():
+        ok = pattern.start()
+        v_pat.set("RUNNING – automated square" if ok else "not started: press F8 to turn control ON first")
+        print(f"LOG test pattern start speed={pattern.speed:.0f} px/s ->", "running" if ok else "refused (control OFF)",
+              flush=True)
+
+    def stop_pattern():
+        if pattern.running:
+            pattern.cancel()
+            v_pat.set("stopped")
+            print("LOG test pattern stopped by button", flush=True)
+
+    ttk.Button(box, text="Start test pattern", command=start_pattern).pack(side="left", padx=4, pady=4)
+    ttk.Button(box, text="Stop test pattern", command=stop_pattern).pack(side="left", padx=4)
+    tk.Label(box, text="speed px/s").pack(side="left", padx=(12, 0))
+    tk.Scale(box, from_=TestPattern.MIN_SPEED, to=TestPattern.MAX_SPEED, resolution=10, orient="horizontal",
+             length=200, variable=v_speed, command=lambda v: pattern.set_speed(float(v))).pack(side="left")
+    tk.Label(box, textvariable=v_pat, width=42, anchor="w").pack(side="left", padx=8)
 
     fig = Figure(figsize=(10, 4.5), dpi=90)
     axes = [fig.add_subplot(2, 1, i + 1) for i in range(2)]
@@ -112,14 +134,10 @@ def main():
             on = cursor.enabled
             v_ctrl.set(("CONTROL ON" if on else "CONTROL OFF") + "  (F8 = on/off, F9 = emergency stop)")
             lbl_ctrl.config(fg="red" if on else "gray")
-            if ev == "stopped":
-                pattern["t0"] = None
-        if pattern["t0"] is not None:
-            vx, vy = test_pattern_velocity(now - pattern["t0"])
-            cursor.move_velocity(vx, vy, dt)
-            if (vx, vy) == (0.0, 0.0):
-                pattern["t0"] = None
-                print("LOG test pattern finished", flush=True)
+        st = pattern.step(dt)  # cancels itself at once if control went OFF (F8 off / F9)
+        if st in ("finished", "cancelled"):
+            v_pat.set("finished" if st == "finished" else "CANCELLED by F8/F9 – cursor stopped")
+            print(f"LOG test pattern {st}", flush=True)
         tick["n"] += 1
         if tick["n"] % 200 == 0:  # console log every ~2 s (for test reports)
             f = pipe.recent[-1] if pipe.recent else None

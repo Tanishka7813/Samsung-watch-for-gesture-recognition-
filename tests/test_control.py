@@ -63,6 +63,89 @@ class Step1PipelineTests(unittest.TestCase):
         self.assertEqual(test_pattern_velocity(0.5), (300.0, 0.0))
         self.assertEqual(test_pattern_velocity(4.5), (0.0, 0.0))
 
+    def _pattern(self):
+        from control.cursor import Cursor, TestPattern
+        c = Cursor(dry_run=True)
+        return c, TestPattern(c)
+
+    def test_pattern_default_speed_is_slow_and_adjustable(self):
+        from control.cursor import Cursor, TestPattern, VK_F8
+        c, p = self._pattern()
+        self.assertLessEqual(p.speed, 100)                       # slow default
+        c.press(VK_F8)
+        self.assertTrue(p.start())
+        for _ in range(100):                                      # 1 s at 100 Hz
+            p.step(0.01)
+        self.assertAlmostEqual(sum(abs(dx) + abs(dy) for dx, dy in c.moves), p.speed, delta=2)  # moved ~speed px in 1 s
+        p.set_speed(10_000)
+        self.assertEqual(p.speed, TestPattern.MAX_SPEED)          # slider clamped
+        self.assertLessEqual(TestPattern.MAX_SPEED, c.max_speed)  # never above the 2500 px/s cap
+        p.set_speed(1)
+        self.assertEqual(p.speed, TestPattern.MIN_SPEED)
+        c2 = Cursor(max_speed=50, dry_run=True)
+        self.assertEqual(TestPattern(c2, 300).speed, 50)          # a lower cursor cap wins
+
+    def test_pattern_refuses_to_start_while_control_off(self):
+        c, p = self._pattern()
+        self.assertFalse(p.start())
+        self.assertIsNone(p.step(0.01))
+        self.assertEqual(c.moves, [])
+
+    def test_f9_stops_active_pattern_for_good(self):
+        from control.cursor import VK_F8, VK_F9
+        c, p = self._pattern()
+        c.press(VK_F8)
+        p.start()
+        for _ in range(50):
+            p.step(0.01)
+        n = len(c.moves)
+        self.assertEqual(c.press(VK_F9), "stopped")
+        self.assertEqual(p.step(0.01), "cancelled")
+        c.press(VK_F8)                                            # control back ON ...
+        for _ in range(100):
+            self.assertIsNone(p.step(0.01))                       # ... the cancelled pattern does not resume
+        self.assertEqual(len(c.moves), n)
+
+    def test_f8_off_stops_pattern_and_all_movement(self):
+        from control.cursor import VK_F8
+        c, p = self._pattern()
+        c.press(VK_F8)
+        p.start()
+        p.step(0.05)
+        n = len(c.moves)
+        self.assertEqual(c.press(VK_F8), "disabled")
+        self.assertEqual(c.move_velocity(500, 500, 0.1), (0, 0))  # no movement of any kind while OFF
+        self.assertEqual(p.step(0.01), "cancelled")
+        self.assertFalse(p.running)
+        self.assertEqual(len(c.moves), n)
+
+    def test_pattern_stop_button_and_finish(self):
+        from control.cursor import VK_F8
+        c, p = self._pattern()
+        c.press(VK_F8)
+        p.start()
+        p.step(0.01)
+        p.cancel()
+        n = len(c.moves)
+        for _ in range(50):
+            self.assertIsNone(p.step(0.01))
+        self.assertEqual(len(c.moves), n)
+        p.set_speed(400)
+        p.start()
+        states = [p.step(0.05) for _ in range(100)]               # 4 sides x 0.5 s = 2 s
+        self.assertIn("finished", states)
+        self.assertEqual(states[-1], None)                        # idle after finishing
+        self.assertEqual(sum(dx for dx, _ in c.moves[n:]), 0)     # closed square: back to start
+        self.assertEqual(sum(dy for _, dy in c.moves[n:]), 0)
+
+    def test_pattern_stall_does_not_jump(self):
+        from control.cursor import VK_F8
+        c, p = self._pattern()
+        c.press(VK_F8)
+        p.start()
+        p.step(2.0)                                               # UI froze for 2 s
+        self.assertLessEqual(max(abs(dx) + abs(dy) for dx, dy in c.moves), p.speed * p.MAX_DT + 1)
+
     def test_live_source_with_simulated_watch(self):
         import socket, tempfile, threading, time
         sys.path.insert(0, os.path.join(ROOT, "tools"))
