@@ -1,6 +1,6 @@
 # Project status
 
-Last updated: 2026-12-10 (block sessions added)
+Last updated: 2026-12-10 (15-repetitions-per-gesture workflow added)
 
 ## Phase 1: watch sensor capture (done)
 
@@ -111,8 +111,35 @@ The session ran end to end:
 
 **Next candidate:** reduce Wi-Fi packet loss on the watch, e.g. with a low-latency `WifiLock` while streaming.
 
+**Built: repetition workflow (default), `protocols/reps_default.json`**
+- 9 gestures in order, **15 repetitions each**.
+- Repetition 1 of a gesture: demo → 3-2-1 → GO.
+- Repetitions 2–15: GO.
+- Every movement repetition is followed by a **2 s RESET**, recorded with its own label, RESET.
+- After 15/15: "X COMPLETED – 15/15", then the next gesture.
+- REST ×15, each with demo + countdown and no RESET.
+- A repetition with under 80 % of the expected watch data is repeated within the same gesture.
+- Screen shows CURRENT GESTURE, REPETITION n/15 and STATUS.
+
+**Tested, [SIMULATED] (`--selftest`):**
+- **Full default protocol, time-compressed:** 255 intervals, recorded in exactly the planned order.
+  - Every gesture has exactly 15 ACTIVE repetitions, numbered 1–15.
+  - Every movement repetition is immediately followed by the RESET of the same gesture and repetition.
+  - A RESET is always followed by the same gesture until 15/15; gestures appear once each, in order.
+  - REST has 15 repetitions and no RESET.
+  - Labels, `kind` and `rep` are correct on every segment row; RESET files are named `RESET_after_<gesture>_repNN`.
+- **Dropout:** a repetition with no data (FORWARD 2) is marked FAIL and repeated as FORWARD 2, and the sequence continues. Usable: FORWARD 3/3, REST 3/3.
+- **Combined training file:** older block files and new repetition files merge by column name.
+
+**Tested, [SIMULATED] (GUI, unattended):** 3 gestures × 3 repetitions. The phases came out in the right order:
+- demo/countdown only for repetition 1 (REST: every repetition)
+- RESET after each movement repetition
+- "COMPLETED" message between gestures
+- 15 intervals OK
+
 **Pending:**
-- Full 15-min sessions with the physical watch, to confirm data comes from the watch, not the simulator.
+- Repetition workflow with the physical watch
+- Full sessions with participants, to confirm data comes from the watch, not the simulator.
 - Then data collection: the author plus 10–20 participants.
 
 ## Phase 4: model training (planned)

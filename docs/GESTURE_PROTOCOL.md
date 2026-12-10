@@ -102,3 +102,48 @@ This works like a mouse on a desk: pushing forward moves the cursor up.
 
 ![All demonstrations](img/demo_sheet.png)
 ![Block session window (simulated watch)](img/block_session.png)
+
+## Repetition protocol: 15 repetitions per gesture (default since 2026-12-10)
+
+The protocol is defined in `protocols/reps_default.json`, and `tools/block_session.py` opens it by default.
+
+The gestures run in this order, **15 repetitions each**:
+
+1. FORWARD
+2. BACKWARD
+3. RIGHT
+4. LEFT
+5. FORWARD + RIGHT
+6. FORWARD + LEFT
+7. BACKWARD + RIGHT
+8. BACKWARD + LEFT
+9. REST / RELAX
+
+Diagonals are **one smooth diagonal movement**, not two moves. DOUBLE_TAP is not in this protocol, but it can be added to `sequence`.
+
+| Step | Screen | Recorded as |
+|---|---|---|
+| first repetition of a gesture | CURRENT GESTURE · REPETITION 1/15 · STATUS: DEMONSTRATION (hand demo once) → COUNTDOWN 3, 2, 1 | TRANSITION (not a gesture) |
+| every repetition | STATUS: GO – PERFORM X, for 2.5 s | **ACTIVE**, label X, rep n |
+| after every movement repetition | STATUS: RESET – RETURN TO STARTING POSITION, for 2 s | **RESET** (its own label; `gesture`/`rep` say which repetition it followed) |
+| repetitions 2–15 | the same gesture stays on screen → GO | ACTIVE |
+| after 15/15 | X COMPLETED – 15/15 (2 s), then the next gesture with its demo | — |
+| REST / RELAX (×15) | each repetition: relaxed-hand demo → 3, 2, 1 → GO, hold still for 3 s; **no RESET** | ACTIVE, label REST |
+
+**Rules:**
+- RESET never advances to the next gesture.
+- The next gesture appears only after 15/15.
+- REST is a still hand; RESET is the return movement between directional repetitions.
+- The return movement is never labelled as the opposite direction.
+
+**Repeated repetitions.** If a repetition receives under 80 % of the expected watch samples (e.g. a Wi-Fi dropout), the same repetition is done again, after its RESET. The failed attempt stays in the data and is marked FAIL, so each gesture still ends with 15 usable repetitions.
+
+**Configuration.** These values are set in the protocol file: `reps`, `rep_s`, `rest_s`, `reset_s`, `countdown_s`, `completed_s`, `sequence`, `rest_labels`, `display` and `instructions`.
+
+**Files.** The session layout is the same as for block sessions:
+- active repetitions: `segments/FORWARD_rep01_block_001.csv`
+- resets: `segments/RESET_after_FORWARD_rep01_block_002.csv`
+
+The manifest and segment rows include `kind` (ACTIVE, RESET or BLOCK), `gesture` and `rep`. `quality_report.json` adds `usable_reps_per_gesture`.
+
+![Repetition session (simulated watch)](img/reps_session.png)

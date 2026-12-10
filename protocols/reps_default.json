@@ -1,0 +1,60 @@
+{
+  "name": "reps_default",
+  "mode": "reps",
+  "description": "Gesture by gesture: 15 repetitions each, a 2 s RESET (return to the starting position) after every movement repetition; REST/RELAX also 15 times, without RESET.",
+  "reps": 15,
+  "rep_s": 2.5,
+  "rest_s": 3.0,
+  "reset_s": 2.0,
+  "countdown_s": 3,
+  "completed_s": 2,
+  "sequence": [
+    "FORWARD",
+    "BACKWARD",
+    "RIGHT",
+    "LEFT",
+    "FORWARD_RIGHT",
+    "FORWARD_LEFT",
+    "BACKWARD_RIGHT",
+    "BACKWARD_LEFT",
+    "REST"
+  ],
+  "rest_labels": [
+    "REST"
+  ],
+  "display": {
+    "FORWARD_RIGHT": "FORWARD + RIGHT",
+    "FORWARD_LEFT": "FORWARD + LEFT",
+    "BACKWARD_RIGHT": "BACKWARD + RIGHT",
+    "BACKWARD_LEFT": "BACKWARD + LEFT",
+    "REST": "REST / RELAX",
+    "DOUBLE_TAP": "DOUBLE-TAP"
+  },
+  "cursor_action": {
+    "FORWARD": "UP",
+    "BACKWARD": "DOWN",
+    "RIGHT": "RIGHT",
+    "LEFT": "LEFT",
+    "FORWARD_RIGHT": "UP-RIGHT",
+    "FORWARD_LEFT": "UP-LEFT",
+    "BACKWARD_RIGHT": "DOWN-RIGHT",
+    "BACKWARD_LEFT": "DOWN-LEFT",
+    "REST": "STOP",
+    "DOUBLE_TAP": "START"
+  },
+  "instructions": {
+    "FORWARD": "Move your whole forearm and hand FORWARD (away from you) once, wrist straight, then stop.",
+    "BACKWARD": "Move your whole forearm and hand BACKWARD (toward you) once, wrist straight, then stop.",
+    "RIGHT": "Move your whole forearm and hand to the RIGHT once, wrist straight, then stop.",
+    "LEFT": "Move your whole forearm and hand to the LEFT once, wrist straight, then stop.",
+    "FORWARD_RIGHT": "One smooth diagonal movement FORWARD and RIGHT (not two separate moves), then stop.",
+    "FORWARD_LEFT": "One smooth diagonal movement FORWARD and LEFT (not two separate moves), then stop.",
+    "BACKWARD_RIGHT": "One smooth diagonal movement BACKWARD and RIGHT (not two separate moves), then stop.",
+    "BACKWARD_LEFT": "One smooth diagonal movement BACKWARD and LEFT (not two separate moves), then stop.",
+    "REST": "Keep your hand and forearm relaxed and still until the recording ends.",
+    "DOUBLE_TAP": "Tap thumb against index + middle fingers twice, quickly."
+  },
+  "optional_labels": [
+    "DOUBLE_TAP"
+  ]
+}

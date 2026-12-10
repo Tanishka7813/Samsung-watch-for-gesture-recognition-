@@ -8,6 +8,11 @@ Speaks the same protocol as UdpStreamer.kt: answers GWG_PING with GWG_PONG, then
 """
 import math, random, socket, threading, time
 
+try:  # same high-resolution clock as the receiver (time.time_ns ticks in ~16 ms steps on Windows)
+    from receiver import now_ns as _clock
+except ImportError:
+    _clock = time.time_ns
+
 WATCH_OFFSET_NS = 987_654_321_000  # watch clock = laptop clock + this
 
 
@@ -15,17 +20,17 @@ def run(stop, sock, drop=lambda seq: False, paused=lambda: False, dup=lambda seq
     """sock: bound UDP socket (the watch's port 5006). drop(seq) -> True skips that packet; paused() -> True sends
     nothing; dup(seq) -> True sends that packet twice (as UDP may)."""
     sock.settimeout(0.005)
-    target, seq, t_next = None, 0, time.time_ns()
+    target, seq, t_next = None, 0, _clock()
     while not stop.is_set():
         try:
             msg, addr = sock.recvfrom(256)
             parts = msg.decode().split()
             if parts[0] == "GWG_PING":
-                sock.sendto(f"GWG_PONG {parts[1]} {time.time_ns() + WATCH_OFFSET_NS}".encode(), addr)
+                sock.sendto(f"GWG_PONG {parts[1]} {_clock() + WATCH_OFFSET_NS}".encode(), addr)
                 target = addr
         except (socket.timeout, ConnectionResetError):
             pass
-        now = time.time_ns()
+        now = _clock()
         while t_next <= now:
             if target and not paused():
                 lines = []

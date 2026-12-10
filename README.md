@@ -15,7 +15,7 @@ app/              Wear OS app (Kotlin, Jetpack Compose for Wear OS)
 tools/            Laptop tools (Python)
   receiver.py       live stream receiver: discovery, clock sync, loss/latency, live plot
   collect.py        labelled data collection GUI, per repetition (Phase 3)
-  block_session.py  time-based block sessions (e.g. 15 min of 15 s blocks) + timestamp segmentation
+  block_session.py  data collection app (default: 15 repetitions per gesture with RESET; also 15-min time blocks)
   hand_demo.py      animated hand demonstrations shown before every rep
   check_dataset.py  dataset quality re-check
   check_csv.py      quality check for CSVs recorded on the watch
@@ -44,9 +44,13 @@ docs/             SETUP.md, ARCHITECTURE.md, GESTURE_PROTOCOL.md
    .\.venv\Scripts\python tools\collect.py
    .\.venv\Scripts\python tools\check_dataset.py
    ```
-   For a time-based session (15 min of 15 s blocks, output in `data\participants\`):
+   Main data collection (15 repetitions per gesture, each followed by a 2 s RESET; output in `data\participants\`):
    ```powershell
    .\.venv\Scripts\python tools\block_session.py
+   ```
+   For 15-minute time-based blocks instead:
+   ```powershell
+   .\.venv\Scripts\python tools\block_session.py --protocol protocols\block_default.json
    ```
 5. **Run the tests:**
    ```powershell
@@ -62,7 +66,7 @@ The watch and the laptop must be on the same Wi-Fi network. ADB is only needed t
 |---|---|---|
 | 1 | Wear OS sensor capture app | done, tested on the watch |
 | 2 | Live Wi-Fi streaming to the laptop | done, tested on the watch |
-| 3 | Labelled data collection: per-rep collector and 15-min block sessions, with hand demonstrations | built and tested with the simulated watch; real-watch test pending |
+| 3 | Labelled data collection: 15 reps per gesture with RESET (default), 15-min blocks, hand demonstrations | built and tested with the simulated watch; real-watch test pending |
 | 4 | Feature extraction and model training (ML) | planned |
 | 5 | Live recognition and cursor control | planned |
 
