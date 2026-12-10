@@ -1,0 +1,61 @@
+{
+  "name": "gesture_timed",
+  "mode": "timed",
+  "description": "Gesture-wise collection: each of 9 gestures gets 2 minutes (18 min total). GESTURE (3 s) -> RELAX (3 s) -> same gesture, repeated for the whole 2 minutes; at least 15 valid repetitions, otherwise the gesture is flagged INCOMPLETE. REST repetitions (3 s) run back to back without RELAX.",
+  "gesture_s": 120,
+  "active_s": 3.0,
+  "relax_s": 3.0,
+  "min_reps": 15,
+  "rest_active_s": 3.0,
+  "rest_relax_s": 0,
+  "lead_in_s": 0.8,
+  "show_demo": false,
+  "beep": true,
+  "relax_label": "RELAX",
+  "sequence": [
+    "FORWARD",
+    "BACKWARD",
+    "RIGHT",
+    "LEFT",
+    "FORWARD_RIGHT",
+    "FORWARD_LEFT",
+    "BACKWARD_RIGHT",
+    "BACKWARD_LEFT",
+    "REST"
+  ],
+  "rest_labels": [
+    "REST"
+  ],
+  "display": {
+    "FORWARD_RIGHT": "FORWARD + RIGHT",
+    "FORWARD_LEFT": "FORWARD + LEFT",
+    "BACKWARD_RIGHT": "BACKWARD + RIGHT",
+    "BACKWARD_LEFT": "BACKWARD + LEFT",
+    "REST": "REST",
+    "DOUBLE_TAP": "DOUBLE-TAP"
+  },
+  "cursor_action": {
+    "FORWARD": "UP",
+    "BACKWARD": "DOWN",
+    "RIGHT": "RIGHT",
+    "LEFT": "LEFT",
+    "FORWARD_RIGHT": "UP-RIGHT",
+    "FORWARD_LEFT": "UP-LEFT",
+    "BACKWARD_RIGHT": "DOWN-RIGHT",
+    "BACKWARD_LEFT": "DOWN-LEFT",
+    "REST": "STOP",
+    "DOUBLE_TAP": "START"
+  },
+  "instructions": {
+    "FORWARD": "Move your whole forearm and hand FORWARD (away from you) once, wrist straight, then stop.",
+    "BACKWARD": "Move your whole forearm and hand BACKWARD (toward you) once, wrist straight, then stop.",
+    "RIGHT": "Move your whole forearm and hand to the RIGHT once, wrist straight, then stop.",
+    "LEFT": "Move your whole forearm and hand to the LEFT once, wrist straight, then stop.",
+    "FORWARD_RIGHT": "One smooth diagonal movement FORWARD and RIGHT (not two separate moves), then stop.",
+    "FORWARD_LEFT": "One smooth diagonal movement FORWARD and LEFT (not two separate moves), then stop.",
+    "BACKWARD_RIGHT": "One smooth diagonal movement BACKWARD and RIGHT (not two separate moves), then stop.",
+    "BACKWARD_LEFT": "One smooth diagonal movement BACKWARD and LEFT (not two separate moves), then stop.",
+    "REST": "Keep your hand and forearm relaxed and still until the recording ends.",
+    "DOUBLE_TAP": "Tap thumb against index + middle fingers twice, quickly."
+  }
+}

@@ -147,3 +147,39 @@ Diagonals are **one smooth diagonal movement**, not two moves. DOUBLE_TAP is not
 The manifest and segment rows include `kind` (ACTIVE, RESET or BLOCK), `gesture` and `rep`. `quality_report.json` adds `usable_reps_per_gesture`.
 
 ![Repetition session (simulated watch)](img/reps_session.png)
+
+## Gesture-wise timed protocol: 2 minutes per gesture (default since 2026-12-10)
+
+The protocol is defined in `protocols/gesture_timed.json`, and `tools/block_session.py` opens it by default. The repetition protocol (`reps_default.json`) and the 15-minute block protocol (`block_default.json`) remain available through `--protocol`.
+
+**Schedule:**
+- **Gestures:** 9, each with a **2-minute allocation**, for 18 minutes per participant.
+- **Movement gestures:** **GESTURE (3 s) → RELAX (3 s) → the same gesture …**, repeated for the whole allocation. Each repetition is preceded by a 0.8 s lead-in, about 17 repetitions in total.
+- **Next gesture:** starts only when the allocation ends.
+- **Validity:** a repetition is *valid* if it received ≥ 80 % of the expected watch samples.
+- **Incomplete gestures:** a gesture with fewer than **15 valid** repetitions at the end of its 2 minutes is flagged **INCOMPLETE**. The flag appears in `quality_report.json` (`gesture_completion`, `incomplete_gestures`) and in the end-of-session summary.
+- **Watch disconnects:** the gesture's clock pauses while the watch is disconnected.
+
+**Participant screen.** After *Start session*, the screen shows **only one large word**:
+- the gesture name (FORWARD, BACKWARD, RIGHT, LEFT, FORWARD + RIGHT, …), or
+- **RELAX**, or
+- **REST**.
+
+There are no countdowns, timers, counters or sensor information. A short beep marks each repetition, and Esc ends the session early.
+
+**Hand demonstration.** It is **off by default** (`"show_demo": false`). When set to `true`, it plays **once, before the first repetition of each gesture**.
+
+**REST vs RELAX:**
+- **REST** is a gesture class. Its 3-s repetitions run back to back for 2 minutes with no RELAX between them, about 40 repetitions.
+- **RELAX** is the short break after each movement repetition. It has its own label.
+- The lead-in before each repetition is recorded as TRANSITION and is not labelled.
+
+| Interval | `label` | `kind` | File |
+|---|---|---|---|
+| movement repetition | FORWARD … BACKWARD_LEFT | ACTIVE | `FORWARD_rep07_block_013.csv` |
+| break after it | RELAX | RELAX | `RELAX_after_FORWARD_rep07_block_014.csv` |
+| REST repetition | REST | ACTIVE | `REST_rep12_block_311.csv` |
+
+**Configuration.** These values are set in the protocol file: `gesture_s`, `active_s`, `relax_s`, `min_reps`, `rest_active_s`, `rest_relax_s`, `lead_in_s`, `show_demo`, `beep` and `sequence`.
+
+![Participant view (simulated watch)](img/timed_participant_view.png)

@@ -45,7 +45,18 @@ SEGMENT_FIELDS = ["participant", "session", "block_id", "label", "kind", "rep", 
 def load_protocol(path):
     p = json.load(open(path, encoding="utf-8"))
     p.setdefault("mode", "blocks")
-    if p["mode"] == "reps":  # gesture by gesture: `reps` repetitions, each followed by a RESET (not for rest labels)
+    if p["mode"] == "timed":  # gesture-wise: each gesture gets gesture_s; GESTURE -> RELAX -> same gesture ...
+        for k in ("gesture_s", "active_s", "relax_s", "min_reps", "sequence"):
+            assert k in p, f"{path}: missing '{k}'"
+        assert p["gesture_s"] > 0 and p["active_s"] > 0 and p["relax_s"] >= 0 and p["min_reps"] > 0, f"{path}: bad values"
+        p.setdefault("rest_labels", ["REST"])
+        p.setdefault("rest_active_s", p["active_s"])
+        p.setdefault("rest_relax_s", 0)  # REST repetitions back to back: no RELAX, so REST and RELAX never mix
+        p.setdefault("lead_in_s", 0.8)   # word shown before the active window opens (reaction time, not labelled)
+        p.setdefault("show_demo", False)
+        p.setdefault("beep", True)
+        p.setdefault("relax_label", "RELAX")
+    elif p["mode"] == "reps":  # gesture by gesture: `reps` repetitions, each followed by a RESET (not for rest labels)
         for k in ("reps", "rep_s", "reset_s", "sequence"):
             assert k in p, f"{path}: missing '{k}'"
         assert p["reps"] > 0 and p["rep_s"] > 0 and p["reset_s"] >= 0 and p["sequence"], f"{path}: bad values"
@@ -70,6 +81,8 @@ def plan_blocks(p):
     """All recording intervals in order, as dicts: label, kind, gesture, rep, duration_s.
     blocks mode: the sequence repeated until total_min is filled. reps mode: each gesture `reps` times in a row,
     every non-rest repetition followed by a RESET interval, before the next gesture starts."""
+    if p.get("mode") == "timed":
+        return []  # decided while recording by TimedSchedule (number of repetitions depends on the time budget)
     if p.get("mode") == "reps":
         plan = []
         for g in p["sequence"]:
@@ -83,6 +96,57 @@ def plan_blocks(p):
     n = int(round(p["total_min"] * 60 / p["block_s"]))
     return [{"label": p["sequence"][i % len(p["sequence"])], "kind": "BLOCK", "gesture": p["sequence"][i % len(p["sequence"])],
              "rep": "", "duration_s": p["block_s"]} for i in range(n)]
+
+
+class TimedSchedule:
+    """Gesture-wise timed protocol. Each gesture gets gesture_s seconds (its clock pauses while the watch is
+    disconnected). Inside it: ACTIVE repetition -> RELAX -> same gesture ..., as long as a full repetition still
+    fits; only then the next gesture. Validity of each repetition is reported back with report()."""
+
+    def __init__(self, p):
+        self.p = p
+        self.gi = 0
+        self.g_start = None
+        self.valid = collections.Counter()
+        self.attempted = collections.Counter()
+        self.pending = None
+        self.used_s = {}
+
+    def gesture(self):
+        return self.p["sequence"][self.gi] if self.gi < len(self.p["sequence"]) else None
+
+    def shift(self, seconds):
+        """Watch was disconnected for `seconds`: do not charge it to the current gesture's allocation."""
+        if self.g_start is not None:
+            self.g_start += seconds
+
+    def next_item(self, now):
+        if self.pending:
+            it, self.pending = self.pending, None
+            return it
+        p = self.p
+        while self.gi < len(p["sequence"]):
+            g = p["sequence"][self.gi]
+            if self.g_start is None:
+                self.g_start = now
+            rest = g in p["rest_labels"]
+            act = p["rest_active_s"] if rest else p["active_s"]
+            relax = p["rest_relax_s"] if rest else p["relax_s"]
+            lead = 0 if rest and self.attempted[g] else p["lead_in_s"]
+            if now - self.g_start + lead + act + relax <= p["gesture_s"] + 1e-9:
+                self.attempted[g] += 1
+                r = self.attempted[g]
+                if relax > 0:
+                    self.pending = {"label": p["relax_label"], "kind": "RELAX", "gesture": g, "rep": r, "duration_s": relax}
+                return {"label": g, "kind": "ACTIVE", "gesture": g, "rep": r, "duration_s": act, "lead_in_s": lead}
+            self.used_s[g] = round(now - self.g_start, 3)
+            self.gi += 1
+            self.g_start = None
+        return None
+
+    def report(self, gesture, ok):
+        if ok:
+            self.valid[gesture] += 1
 
 
 def new_session_dir(root, pid):
@@ -209,7 +273,7 @@ class BlockSession:
         with open(os.path.join(self.dir, "metadata", "session_metadata.json"), "w") as f:
             json.dump(info, f, indent=2)
 
-    def close(self, ended_early=False):
+    def close(self, ended_early=False, extra=None):
         time.sleep(1.5)  # keep receiving: Wi-Fi power saving can delay the last block's packets by ~1 s
         self.stop_ev.set()
         time.sleep(0.4)  # receiver exits within its 0.2 s timeout and closes the raw file
@@ -217,7 +281,7 @@ class BlockSession:
         self._blocks_csv.close()
         self._write_metadata({"status": "ended_early" if ended_early else "complete", "blocks_planned": len(self.plan),
                               "ended": time.strftime("%Y-%m-%dT%H:%M:%S"), "blocks_recorded": len(self.blocks),
-                              "stream_stats": self.rx.stats()})
+                              "stream_stats": self.rx.stats(), **(extra or {})})
         report = segment_session(self.dir)
         rebuild_combined(self.root)
         return report
@@ -299,8 +363,8 @@ def segment_session(d):
         status, notes = _quality(n["acc"], n["gyro"], expected, max_gap, lost, dups, b["completed"] == "1")
         if kind == "ACTIVE":
             fname = f"segments/{label}_rep{int(repn):02d}_block_{bid:03d}.csv"
-        elif kind == "RESET":
-            fname = f"segments/RESET_after_{gesture}_rep{int(repn):02d}_block_{bid:03d}.csv"
+        elif kind in ("RESET", "RELAX"):
+            fname = f"segments/{label}_after_{gesture}_rep{int(repn):02d}_block_{bid:03d}.csv"
         else:
             fname = f"segments/{label}_block_{bid:03d}.csv"
         with open(os.path.join(d, fname), "w", newline="") as f:
@@ -330,12 +394,21 @@ def segment_session(d):
     report = {"participant": pid, "session": session, "simulated": info.get("simulated", False),
               "usable_reps_per_gesture": dict(active),
               "reset_intervals": sum(1 for m in manifest if m["kind"] == "RESET"),
+              "relax_intervals": sum(1 for m in manifest if m["kind"] == "RELAX"),
               "blocks_planned": info.get("blocks_planned"), "blocks_recorded": len(manifest),
               "blocks_ok": q["OK"], "blocks_warn": q["WARN"], "blocks_fail": q["FAIL"],
               "blocks_missing": max(0, (info.get("blocks_planned") or 0) - len(manifest)),
               "samples_unique": total, "samples_in_blocks": assigned,
               "samples_transition_or_break": total - assigned,
               "duplicate_samples_removed": sum(dup_ts.values()), "blocks": per_block}
+    proto = info["protocol"]
+    if proto.get("mode") == "timed":  # every gesture: valid / attempted repetitions, complete or INCOMPLETE
+        attempted = collections.Counter(m["gesture"] for m in manifest if m["kind"] == "ACTIVE")
+        used = info.get("gesture_time_used_s", {})
+        report["gesture_completion"] = {
+            g: {"valid_reps": active[g], "attempted_reps": attempted[g], "time_used_s": used.get(g),
+                "status": "complete" if active[g] >= proto["min_reps"] else "INCOMPLETE"} for g in proto["sequence"]}
+        report["incomplete_gestures"] = [g for g, v in report["gesture_completion"].items() if v["status"] != "complete"]
     with open(os.path.join(d, "metadata", "quality_report.json"), "w") as f:
         json.dump(report, f, indent=2)
     return report
@@ -385,11 +458,13 @@ def gui(args):
 
     proto = load_protocol(args.protocol)
     REPS = proto["mode"] == "reps"
+    TIMED = proto["mode"] == "timed"
+    sched = TimedSchedule(proto) if TIMED else None
     n_blocks = len(plan_blocks(proto))
     root_dir = args.out
     os.makedirs(root_dir, exist_ok=True)
     win = tk.Tk()
-    win.title("Gesture repetition session" if REPS else "Gesture block session")
+    win.title("Gesture collection" if TIMED else "Gesture repetition session" if REPS else "Gesture block session")
     win.geometry("1320x900")
     st = {"s": None, "phase": "setup", "t_phase": 0.0, "blk": None, "paused": False, "ticks": 0, "t_start": None}
 
@@ -408,7 +483,9 @@ def gui(args):
     v_ip = tk.StringVar(value=args.watch or (open(ip_file).read().strip() if os.path.exists(ip_file) else ""))
     ttk.Label(top, text="Watch IP").pack(side="left", padx=(10, 2))
     ttk.Entry(top, textvariable=v_ip, width=14).pack(side="left")  # empty = broadcast discovery
-    summary_txt = (f"{len(proto['sequence'])} gestures × {proto['reps']} reps, RESET {proto['reset_s']} s" if REPS else
+    summary_txt = (f"{len(proto['sequence'])} gestures × {proto['gesture_s'] / 60:g} min, ≥{proto['min_reps']} reps each"
+                   if TIMED else
+                   f"{len(proto['sequence'])} gestures × {proto['reps']} reps, RESET {proto['reset_s']} s" if REPS else
                    f"{n_blocks} × {proto['block_s']} s = {proto['total_min']} min recorded")
     ttk.Label(top, text=f"   Protocol: {proto.get('name', proto['source'])}  ({summary_txt})").pack(side="left")
 
@@ -425,7 +502,7 @@ def gui(args):
 
     info = ttk.Frame(win, padding=(8, 2))
     info.pack(fill="x")
-    v_info = tk.StringVar(value="Session: -" if REPS else
+    v_info = tk.StringVar(value="Session: -" if REPS or TIMED else
                           f"Session: -    Block: 0 / {n_blocks}    Completed: 0    "
                           f"Recorded 00:00 / {int(proto['total_min'] * 60) // 60:02d}:{int(proto['total_min'] * 60) % 60:02d}    Elapsed 00:00")
     tk.Label(info, textvariable=v_info, font=("Segoe UI", 12)).pack(side="left")
@@ -464,6 +541,22 @@ def gui(args):
         ax.legend(loc="upper left", fontsize=8)
     canvas = FigureCanvasTkAgg(fig, master=win)
     canvas.get_tk_widget().pack(fill="both", expand=True, padx=6, pady=4)
+    # participant view (timed mode): one huge word, nothing else; operator widgets are hidden during the session
+    pview = tk.Frame(win, bg="white")
+    v_word = tk.StringVar(value="")
+    lbl_word = tk.Label(pview, textvariable=v_word, font=("Segoe UI", 110, "bold"), bg="white", fg="#111")
+    pdemo = tk.Label(pview, bg="white")
+    lbl_word.pack(expand=True)
+
+    def participant_view():
+        for w in (top, btns, info, stage, canvas.get_tk_widget()):
+            w.pack_forget()
+        pview.pack(fill="both", expand=True)
+        win.bind("<Escape>", lambda e: end_early())
+
+    def word(text, color="#111"):
+        v_word.set(text)
+        lbl_word.config(fg=color)
 
     def show(img):
         st["photo"] = ImageTk.PhotoImage(img)
@@ -507,6 +600,9 @@ def gui(args):
         b_start.config(state="disabled")
         b_pause.config(state="normal")
         b_end.config(state="normal")
+        if TIMED:
+            participant_view()
+            word("PLEASE WAIT", "#9e9e9e")
         set_phase("wait")
 
     def toggle_pause():
@@ -520,7 +616,7 @@ def gui(args):
             st["blk"] = None
         v_rec.set("○ saving…")
         win.update()
-        report = s.close(ended_early=early)
+        report = s.close(ended_early=early, extra={"gesture_time_used_s": sched.used_s} if TIMED else None)
         st["s"], st["phase"], st["closed"] = None, "setup", True
         summary = (f"Saved to {s.dir}\n\nBlocks: {report['blocks_recorded']} recorded of {report['blocks_planned']} "
                    f"planned ({report['blocks_missing']} not recorded)\nOK {report['blocks_ok']}   "
@@ -528,6 +624,9 @@ def gui(args):
                    f"Samples in blocks: {report['samples_in_blocks']}   transition/break: "
                    f"{report['samples_transition_or_break']}   duplicates removed: {report['duplicate_samples_removed']}"
                    + ("\n\nSIMULATED watch - not real data" if report["simulated"] else ""))
+        if TIMED:
+            summary += "\n\nPer gesture (valid / attempted repetitions):\n" + "\n".join(
+                f"  {g}: {v['valid_reps']} / {v['attempted_reps']}  {v['status']}" for g, v in report["gesture_completion"].items())
         bad = [b for b in report["blocks"] if b["quality"] != "OK"]
         if bad:
             summary += "\n\nNot OK:\n" + "\n".join(f"  block {b['block_id']} {b['label']}: {b['quality']} - {b['notes']}"
@@ -698,6 +797,69 @@ def gui(args):
         elif ph == "r_completed" and el >= proto["completed_s"]:
             set_phase("wait")
 
+    # --- timed mode: GESTURE -> RELAX -> same gesture ... for gesture_s each; only the word is shown ---
+    def tdisp(g):
+        return proto["display"].get(g, g.replace("_", " + "))
+
+    def t_begin(s, it):
+        st["blk"] = s.begin_block()
+        if it["kind"] == "RELAX":
+            word(proto["relax_label"], "#2e7d32")
+            set_phase("t_relax")
+        else:
+            word(tdisp(it["gesture"]))
+            if proto["beep"] and not (it["gesture"] in proto["rest_labels"] and it["rep"] > 1):
+                beep(1000)  # REST repetitions run back to back: beep only when REST starts
+            set_phase("t_active")
+
+    def timed_step(s, ok, el, ph):
+        now = time.monotonic()
+        if ph == "wait":
+            if not ok:  # pause this gesture's clock while the watch is not streaming
+                st.setdefault("dc_since", now)
+                word("PLEASE WAIT", "#9e9e9e")
+                return
+            if "dc_since" in st:
+                sched.shift(now - st.pop("dc_since"))
+            it = sched.next_item(now)
+            if it is None:
+                finish(False)
+                return
+            s.plan.append(it)
+            if it["kind"] == "RELAX":
+                t_begin(s, it)
+                return
+            word(tdisp(it["gesture"]))
+            st["it"] = it
+            s.mark("start", "transition", len(s.blocks) + 1, it["gesture"])
+            key = hand_demo.demo_label(it["gesture"])
+            if proto["show_demo"] and it["rep"] == 1 and key:
+                st["demo"] = {"key": key, "dur": hand_demo.duration(key)}
+                pdemo.pack(before=lbl_word, pady=(20, 0))
+                set_phase("t_demo")
+            else:
+                set_phase("t_lead")
+        elif ph == "t_demo":
+            dm = st["demo"]
+            if el < dm["dur"]:
+                img = hand_demo.render(dm["key"], el, v_wrist.get())
+                st["pphoto"] = ImageTk.PhotoImage(img)
+                pdemo.config(image=st["pphoto"])
+            elif el >= dm["dur"] + 0.5:
+                pdemo.pack_forget()
+                set_phase("t_lead")
+        elif ph == "t_lead" and el >= st["it"]["lead_in_s"]:
+            s.mark("end", "transition", len(s.blocks) + 1, st["it"]["gesture"])
+            t_begin(s, st["it"])
+        elif ph in ("t_active", "t_relax"):
+            b = st["blk"]
+            if now_ns() >= b["end_laptop_ns"]:
+                s.end_block(b)
+                st["blk"] = None
+                if b["kind"] == "ACTIVE":
+                    sched.report(b["gesture"], not s.needs_retry(b))
+                set_phase("wait")
+
     def tick():
         if st.get("closed"):
             return
@@ -722,14 +884,16 @@ def gui(args):
         el = time.monotonic() - st["t_phase"]
         ph = st["phase"]
         done = len(s.blocks)
-        if REPS:
+        if TIMED:
+            timed_step(s, ok, el, ph)
+        elif REPS:
             reps_step(s, ok, el, ph)
         elif st["t_start"]:
             v_info.set(f"Session: {s.pid} / {s.session}    Block: {min(done + 1, n_blocks)} / {n_blocks}    "
                        f"Completed: {done}    Recorded {mmss(done * proto['block_s'])} / "
                        f"{mmss(proto['total_min'] * 60)}    Elapsed {mmss(time.monotonic() - st['t_start'])}")
         label = s.next_label()
-        if REPS:
+        if REPS or TIMED:
             pass
         elif ph == "wait":
             if label is None:
@@ -978,12 +1142,81 @@ def selftest():
     with open(os.path.join(root, "combined_labelled.csv")) as f:
         head = next(csv.reader(f))
     assert head == SEGMENT_FIELDS + ["quality"], head
+    # ---- timed (gesture-wise) mode: 9 gestures, allocation per gesture, GESTURE -> RELAX -> same gesture ----
+    def run_timed(root, proto, drop_for=()):
+        wsock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        wsock.bind(("127.0.0.1", 0))
+        fx = {"g": None}
+        stop = threading.Event()
+        threading.Thread(target=fake_watch.run, daemon=True,  # drop every 2nd packet while a listed gesture runs
+                         args=(stop, wsock, lambda q: fx["g"] in drop_for and q % 2 == 0)).start()
+        s = BlockSession(root, "P001", {"wrist": "left"}, proto, watch_ip="127.0.0.1", port=0,
+                         ctrl_port=wsock.getsockname()[1])
+        while not s.watch_status()[0]:
+            time.sleep(0.05)
+        sched = TimedSchedule(proto)
+        while (it := sched.next_item(time.monotonic())) is not None:  # same calls as the GUI's timed_step
+            fx["g"] = it["gesture"]
+            s.plan.append(it)
+            if it["kind"] == "ACTIVE" and it["lead_in_s"]:
+                s.mark("start", "transition", len(s.blocks) + 1, it["gesture"])
+                time.sleep(it["lead_in_s"])
+            b = s.begin_block()
+            while now_ns() < b["end_laptop_ns"]:
+                time.sleep(0.002)
+            s.end_block(b)
+            if b["kind"] == "ACTIVE":
+                sched.report(b["gesture"], not s.needs_retry(b))
+        report = s.close(extra={"gesture_time_used_s": sched.used_s})
+        stop.set()
+        return s, report, sched
+
+    tp = load_protocol(os.path.join(REPO, "protocols", "gesture_timed.json"))
+    assert tp["mode"] == "timed" and tp["gesture_s"] == 120 and len(tp["sequence"]) == 9 and tp["min_reps"] == 15
+    assert tp["sequence"][-1] == "REST" and tp["relax_label"] == "RELAX"
+    fast = {**tp, "gesture_s": 7.0, "active_s": 0.25, "relax_s": 0.1, "rest_active_s": 0.25, "lead_in_s": 0.03}
+    s6, rep6, sch6 = run_timed(root, fast)
+    man6 = list(csv.DictReader(open(os.path.join(s6.dir, "metadata", "segment_manifest.csv"))))
+    comp = rep6["gesture_completion"]
+    print("[SIMULATED] timed mode valid/attempted:", {g: f"{v['valid_reps']}/{v['attempted_reps']}" for g, v in comp.items()})
+    assert all(v["status"] == "complete" and v["valid_reps"] >= 15 for v in comp.values()), comp
+    assert rep6["incomplete_gestures"] == []
+    # order: each gesture once, in sequence; RELAX always follows its repetition and returns to the same gesture
+    seen = [m["gesture"] for i, m in enumerate(man6) if i == 0 or m["gesture"] != man6[i - 1]["gesture"]]
+    assert seen == tp["sequence"], seen
+    for a, b in zip(man6, man6[1:]):
+        if a["kind"] == "ACTIVE" and a["gesture"] != "REST":
+            assert b["kind"] == "RELAX" and b["label"] == "RELAX" and (b["gesture"], b["rep"]) == (a["gesture"], a["rep"]), (a, b)
+        if a["kind"] == "RELAX" and b["gesture"] == a["gesture"]:
+            assert b["kind"] == "ACTIVE" and int(b["rep"]) == int(a["rep"]) + 1, (a, b)
+    assert not any(m["kind"] == "RELAX" and m["gesture"] == "REST" for m in man6)  # REST: no RELAX between reps
+    assert {m["label"] for m in man6 if m["kind"] == "RELAX"} == {"RELAX"}
+    assert {m["label"] for m in man6 if m["gesture"] == "REST"} == {"REST"}  # REST and RELAX never share a label
+    # allocation: every gesture's intervals fit inside its gesture_s, and the time was used (no early move-on)
+    for g in tp["sequence"]:
+        iv = [m for m in man6 if m["gesture"] == g]
+        span = (int(iv[-1]["end_laptop_ns"]) - int(iv[0]["start_laptop_ns"])) / 1e9
+        assert fast["gesture_s"] - 0.6 <= span <= fast["gesture_s"] + 0.05, (g, span)
+        reps = [int(m["rep"]) for m in iv if m["kind"] == "ACTIVE"]
+        assert reps == list(range(1, len(reps) + 1)), (g, reps)
+    for m in man6:
+        rows = list(csv.DictReader(open(os.path.join(s6.dir, m["file"]))))
+        assert rows and all(r["label"] == m["label"] and r["kind"] == m["kind"] and r["rep"] == m["rep"] for r in rows)
+    meta6 = json.load(open(os.path.join(s6.dir, "metadata", "session_metadata.json")))
+    assert set(meta6["gesture_time_used_s"]) == set(tp["sequence"]) and meta6["protocol"]["mode"] == "timed"
+    # too few valid repetitions inside the allocation -> flagged INCOMPLETE, never silently accepted
+    s7, rep7, _ = run_timed(root, {**fast, "sequence": ["FORWARD", "REST"], "gesture_s": 3.0, "min_reps": 6},
+                            drop_for=("FORWARD",))
+    c7 = rep7["gesture_completion"]
+    print("[SIMULATED] timed dropout:", {g: (v["valid_reps"], v["status"]) for g, v in c7.items()})
+    assert c7["FORWARD"]["status"] == "INCOMPLETE" and c7["REST"]["status"] == "complete", c7
+    assert rep7["incomplete_gestures"] == ["FORWARD"]
     print("block_session selftest OK ->", root)
 
 
 if __name__ == "__main__":
     ap = argparse.ArgumentParser()
-    ap.add_argument("--protocol", default=os.path.join(REPO, "protocols", "reps_default.json"))
+    ap.add_argument("--protocol", default=os.path.join(REPO, "protocols", "gesture_timed.json"))
     ap.add_argument("--out", default="data/participants")
     ap.add_argument("--watch", help="watch IP (default: broadcast discovery)")
     ap.add_argument("--resegment", help="re-run segmentation for one session folder")

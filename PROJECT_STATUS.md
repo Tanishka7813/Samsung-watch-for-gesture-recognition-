@@ -1,6 +1,6 @@
 # Project status
 
-Last updated: 2026-12-10 (15-repetitions-per-gesture workflow added)
+Last updated: 2026-12-10 (gesture-wise 2-minute timed mode added, now the default)
 
 ## Phase 1: watch sensor capture (done)
 
@@ -137,7 +137,28 @@ The session ran end to end:
 - "COMPLETED" message between gestures
 - 15 intervals OK
 
+**Built: gesture-wise timed mode (default), `protocols/gesture_timed.json`**
+- 9 gestures × 2 min = 18 min per participant.
+- Each movement repetition runs GESTURE (3 s) → RELAX (3 s) → the same gesture, for the whole allocation, about 17 repetitions.
+- The next gesture starts only after the allocation ends.
+- At least 15 valid repetitions are required (≥ 80 % watch data); otherwise the gesture is flagged **INCOMPLETE**.
+- REST: 3-s repetitions back to back, with no RELAX in between.
+- The participant screen shows only the gesture word or RELAX.
+- The hand demonstration is optional and off by default.
+- The gesture's clock pauses while the watch is disconnected.
+
+**Tested, [SIMULATED] (`--selftest`):** all 9 gestures with the allocation compressed to 7 s.
+- 18/18 valid repetitions per movement gesture and 27/27 for REST; all marked complete.
+- Every gesture appears once, in order, and each gesture's intervals fit inside its allocation.
+- RELAX always follows its repetition and returns to the same gesture with the next repetition number.
+- REST has no RELAX, and the labels REST and RELAX are distinct.
+- Labels, `kind` and `rep` are correct on every row; the metadata records the time used per gesture.
+- **Dropout:** with every second packet lost during FORWARD, FORWARD was flagged **INCOMPLETE** (0 valid) and REST was complete.
+
+**Tested, [SIMULATED] (GUI, unattended):** the participant view showed only the word, as intended.
+
 **Pending:**
+- Timed mode with the physical watch
 - Repetition workflow with the physical watch
 - Full sessions with participants, to confirm data comes from the watch, not the simulator.
 - Then data collection: the author plus 10–20 participants.
