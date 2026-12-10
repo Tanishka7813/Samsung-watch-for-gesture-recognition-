@@ -185,21 +185,16 @@ The gyroscope drives the cursor in 2D, so diagonals work. The classifier gates i
 
 The roadmap is in `docs/HYBRID_CONTROL.md`, with steps 0–9. The code lives in `control/`. The watch app, `tools/`, `protocols/` and the Phase 3 apps are not modified.
 
-**Step 0, signal characterisation (done 2026-12-10; real data: P002 blocks and P004 FORWARD repetitions):**
-- **Sampling:** 99.6 Hz, with occasional gaps over 50 ms from Wi-Fi loss.
-- **At rest:**
-  - gravity (2.60, −3.40, 8.85) m/s², so the watch sits tilted about 26° on the wrist
-  - accelerometer noise σ ≈ 0.06 m/s²
-  - gyroscope noise σ ≈ 0.015 rad/s; gyroscope bias ≈ 0.003 rad/s, which would drift about 10°/min if integrated
-- **The limits of pure acceleration mapping, shown on real data:**
-  - Double integration at rest drifts 18 m in 15 s with a 1° gravity error.
-  - A smooth reach has about 0 acceleration at peak speed.
-  - Each movement is a push followed by a brake.
-- **Movements:**
-  - Directions show clear gyroscope activity, 5–20× the noise.
-  - Movement power lies below about 13 Hz, so a low-pass cut-off of about 15 Hz fits.
-  - Raw watch axes do not map consistently to directions, so a body frame from fusion and calibration is required.
-- **Tests:** `tests/test_control.py`, which checks the maths on synthetic signals.
+**Step 0, signal characterisation (redone 2026-12-10 with hybrid-only data):**
+- **Recording:** the user asked that the hybrid approach not depend on the ML recordings. `control/record.py` makes its own ~2-min guided recording (REST plus 8 directions) in `data/control_runs/`, and `characterise.py` reads only those, real runs only.
+- **Data:** `run_20261210_174044`, physical watch.
+- **Sampling:** 99.6 Hz, 2 gaps in 9 290 samples.
+- **Noise** (stillest 2 s of REST): σ_acc ≈ 0.07 m/s², σ_gyro ≈ 0.015 rad/s.
+- **Gyroscope bias:** up to 0.01 rad/s, about 30°/min if not removed.
+- **Gravity tilt:** 9° here vs 26° in an earlier posture.
+- **Drift:** 14 m in 15 s with a 1° gravity error.
+- **Movements:** every direction shows strong gyroscope activity, but no single watch axis separates the directions. This confirms that a body frame (fusion + calibration) is needed.
+- **Tests:** a [SIMULATED] recorder + loader test was added.
 
 **Step 1, live pipeline and safe cursor output (built 2026-12-10):**
 - **Files:** `control/stream.py` (live frames through the unchanged receiver, and replay), `control/cursor.py` (SendInput with F8 on/off, F9 emergency stop, speed and step caps, sub-pixel accumulation) and `control/app.py` (status, latency, graphs, test pattern).

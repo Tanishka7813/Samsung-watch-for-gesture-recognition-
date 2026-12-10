@@ -96,5 +96,41 @@ class Step1PipelineTests(unittest.TestCase):
         self.assertTrue(all(lat))                                        # every frame is clock-synced
 
 
+class HybridRecordingTests(unittest.TestCase):
+    """control/record.py + Step 0 loader, with the [SIMULATED] watch."""
+
+    def test_record_and_load_segments(self):
+        import socket, tempfile, threading, time
+        sys.path.insert(0, ROOT)
+        sys.path.insert(0, os.path.join(ROOT, "tools"))
+        sys.path.insert(0, os.path.join(ROOT, "control", "analysis"))
+        import fake_watch
+        from control.record import Recorder
+        import characterise
+        wsock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        wsock.bind(("127.0.0.1", 0))
+        stop = threading.Event()
+        threading.Thread(target=fake_watch.run, args=(stop, wsock), daemon=True).start()
+        root = tempfile.mkdtemp()
+        rec = Recorder("127.0.0.1", root=root, port=0, ctrl_port=wsock.getsockname()[1])
+        t0 = time.time()
+        while not rec.src.connected() and time.time() - t0 < 5:
+            time.sleep(0.05)
+        for lab in ("REST", "FORWARD"):
+            rec.begin(lab)
+            time.sleep(1.0)
+            rec.end()
+            time.sleep(0.3)
+        d = rec.close()
+        stop.set()
+        self.assertTrue(os.path.exists(os.path.join(d, "raw.csv")))
+        self.assertEqual(list(characterise.control_runs(root)), [])  # simulated runs are excluded by default
+        segs = list(characterise.control_runs(root, include_simulated=True))
+        self.assertEqual([s[1] for s in segs], ["REST", "FORWARD"])
+        for _, _, t, acc, gyr in segs:
+            self.assertAlmostEqual(len(t), 100, delta=10)  # ~1 s at 100 Hz, assigned by laptop time
+            self.assertEqual(acc.shape[1], 3)
+
+
 if __name__ == "__main__":
     unittest.main()

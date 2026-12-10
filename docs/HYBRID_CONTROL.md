@@ -25,99 +25,103 @@ Roadmap:
 
 ---
 
-## Step 0 – Signal characterisation (2026-12-10)
+## Step 0 – Signal characterisation (redone 2026-12-10 with hybrid-only data)
 
-To regenerate the numbers and plots:
+The hybrid approach uses **its own recordings**, not the ML collection's data.
+
+**Recorder:** `control/record.py` makes a guided recording of about 2 minutes:
+- REST for 15 s
+- each of the 8 directions for 10 s, moving repeatedly
+- a 3-s unlabelled pause between them
+
+Recordings go to `data/control_runs/run_<time>/` (git-ignored), as `raw.csv`, `events.csv` and `info.json`.
+
+**Analysis:** `control/analysis/characterise.py` reads **only** these recordings, real ones only (simulated runs are skipped). The older ML recordings are used only on request, with `--phase3`.
 
 ```powershell
-.\.venv\Scripts\python control\analysis\characterise.py
+.\.venv\Scripts\python -m control.record                      # record (watch must be streaming)
+.\.venv\Scripts\python control\analysis\characterise.py       # analyse -> docs/img/hybrid/*.png + out/phase0_results.json
 ```
 
-This writes `control/analysis/out/phase0_results.json` (git-ignored) and `docs/img/hybrid/*.png`. Run `characterise.py --selftest` to check the maths on synthetic signals.
-
-**Data used.** Only real recordings with the physical watch were used:
-- `P002/session_001`: 15-s blocks of each direction, REST and DOUBLE_TAP.
-- `P004/session_001`: 5 FORWARD repetitions.
-
-Simulated sessions are excluded.
+**Data used:** `run_20261210_174044`, physical watch, about 2 minutes.
 
 ### 0.1 Sampling
 
 | | Value |
 |---|---|
 | Median sample interval (from watch timestamps) | **10.04 ms (99.6 Hz)** |
-| 99th percentile interval | 30.2 ms |
-| Gaps > 50 ms (Wi-Fi packet loss) | 51 in 15 739 samples |
+| 99th percentile interval | 10.7 ms |
+| Gaps > 50 ms | 2 in 9 290 samples (the watch and laptop were on the same network, with the screen kept awake) |
 
-The controller must use the real Δt from timestamps and handle gaps. It must not assume a fixed 10 ms.
+The controller still uses the real Δt and the gap flags from Step 1.
 
-### 0.2 Hand at rest (REST block)
+### 0.2 Hand at rest
+
+The REST span (15 s) was not perfectly still: the gyroscope standard deviation over the whole span was up to 0.18 rad/s. **Sensor noise is therefore measured in the stillest 2 s window**:
 
 | Quantity | x | y | z |
 |---|---|---|---|
-| Accelerometer mean = gravity in the watch frame (m/s²) | 2.60 | −3.40 | 8.85 |
-| Accelerometer noise σ (m/s²) | 0.061 | 0.065 | 0.059 |
-| Gyroscope bias (rad/s) | −0.0028 | −0.0005 | −0.0031 |
-| Gyroscope noise σ (rad/s) | 0.017 | 0.012 | 0.017 |
+| Gravity in the watch frame (m/s²) | 1.13 | −1.13 | 9.69 |
+| Accelerometer noise σ (m/s²) | 0.063 | 0.071 | 0.068 |
+| Gyroscope bias (rad/s) | −0.0085 | 0.0061 | 0.0084 |
+| Gyroscope noise σ (rad/s) | 0.019 | 0.012 | 0.014 |
 
 **What this means:**
-- **Gravity.** |g| = 9.83 m/s², spread over all three axes, because the watch is tilted about 26° from flat on the wrist. Gravity removal therefore has to know the orientation; subtracting 9.81 from z is not enough.
-- **Thresholds.** Movement thresholds should be multiples of σ, for example 4σ_a ≈ 0.25 m/s² and 4σ_ω ≈ 0.07 rad/s. They will be personalised in Step 4.
+- **Gravity.** |g| = 9.83 m/s². The watch was tilted about 9° in this posture, compared with 26° in an earlier recording. Tilt changes with posture, so gravity removal must track orientation (Step 3) rather than assume a fixed axis.
+- **Noise.** It matches the earlier measurement, about 0.06–0.07 m/s² and 0.012–0.019 rad/s. Thresholds of about 4σ are ≈ 0.27 m/s² and ≈ 0.07 rad/s, to be personalised in Step 4.
+- **Gyroscope bias.** It is larger here, up to 0.0098 rad/s on y over the whole span, which would integrate to **about 30°/min**. The bias must be estimated and removed.
 
 ### 0.3 Why direct acceleration → cursor fails
 
 ![drift](img/hybrid/phase0_drift.png)
 
-**Integration drift.** The hand is still, so the true displacement is 0. Double-integrating the measured acceleration gives:
+Double integration of the REST span (the true displacement is roughly 0):
 
 | Gravity removal | Error after 1 s | Error after 15 s |
 |---|---|---|
-| perfect (subtract the true mean) | 0.13 cm | 16 cm (noise alone) |
-| 1° tilt error (leaks g·sin 1° ≈ 0.17 m/s²) | 8.8 cm | 18 m |
-| none (subtract 9.81 from z) | 48 cm | 102 m |
+| subtract the true mean | 3.3 cm | 80 cm (noise and small hand motion) |
+| 1° tilt error (+0.17 m/s²) | 5.4 cm | 13.9 m |
+| none (subtract 9.81) | 6.8 cm | 6.7 m |
 
-The error grows as ½·b·t² for any residual bias b. Position must never be integrated over long times. Velocity is integrated only *inside* one detected movement and reset at rest (zero-velocity update).
-
-**Gyroscope drift.** If the bias is not removed, the integrated angle drifts 9–10 °/min (x, z). The bias is estimated at rest and updated continuously.
+The error grows as ½·b·t². Position must never be integrated over long times. Velocity is integrated only **inside one movement** and reset at rest.
 
 ![reach](img/hybrid/phase0_reach_profile.png)
 
-**Constant velocity is invisible.** One smooth 30-cm reach (minimum-jerk profile) reaches 57 cm/s at mid-movement, where the acceleration is only 0.05 m/s², below the noise floor. Acceleration is a push (+1.75 m/s²) followed by a brake (−1.75 m/s²).
-
-A direct mapping acceleration → cursor velocity would therefore:
-1. stop the cursor at peak hand speed, and
-2. move it backwards during the brake.
-
-Steps 3, 5 and 6 address this with fusion, an FSM that suppresses the brake/return lobe, and in-movement velocity.
+A smooth reach has about **0 acceleration at peak speed** (0.05 m/s² at 57 cm/s), and the motion is a push followed by a brake (±1.75 m/s²). A direct mapping would stop the cursor mid-movement, then move it backwards.
 
 ### 0.4 What each direction looks like
 
 ![directions](img/hybrid/phase0_directions.png)
 ![axes](img/hybrid/phase0_axis_response.png)
 
-The tables are RMS of gravity-free acceleration and of the gyroscope per watch axis. Full numbers are in `phase0_results.json`.
+| Direction | acc RMS x/y/z (m/s²) | gyro RMS x/y/z (rad/s) | acc p95 (m/s²) |
+|---|---|---|---|
+| FORWARD | 0.44 / 0.54 / 0.46 | 0.21 / 0.12 / 0.31 | 1.88 |
+| BACKWARD | 0.60 / 0.53 / 0.29 | 0.22 / 0.15 / 0.41 | 1.89 |
+| RIGHT | 0.22 / 0.23 / 0.14 | 0.09 / 0.06 / 0.06 | 0.83 |
+| LEFT | 0.46 / 0.54 / 0.40 | 0.28 / 0.15 / 0.50 | 1.63 |
+| FORWARD + RIGHT | 0.53 / 0.57 / 0.36 | 0.18 / 0.19 / 0.50 | 1.72 |
+| FORWARD + LEFT | 0.43 / 0.51 / 0.50 | 0.44 / 0.24 / 0.50 | 1.47 |
+| BACKWARD + RIGHT | 0.35 / 0.50 / 0.40 | 0.30 / 0.26 / 0.24 | 1.37 |
+| BACKWARD + LEFT | 0.51 / 0.92 / 0.52 | 0.46 / 0.29 / 0.19 | 1.89 |
 
 **Findings:**
-- **Gyroscope signal during translation.** Every direction produces clear gyroscope activity (0.1–0.36 rad/s RMS, 5–20× the noise). Natural forearm translations involve elbow and shoulder rotation, so the gyroscope is useful, not just the accelerometer.
-- **Movement strength varies a lot.** The 95th-percentile linear acceleration per direction ranges from 0.9 m/s² (RIGHT) to 3.1 m/s² (BACKWARD). Fixed gains would not suit every direction, so sensitivity needs to be normalised (calibration, fuzzy speed).
-- **Frequency content.** 95 % of the movement power lies below 5–13 Hz. A low-pass cut-off around **15 Hz** removes noise without distorting movements.
-- **Axes in the watch frame are not consistent across directions.** For example, RIGHT and LEFT do not lie on opposite ends of one axis, and a single principal axis explains only 54–83 % of the variance.
-
-  This is the central result of Step 0. With the watch tilted on the wrist and free arm posture, the raw watch axes do **not** correspond to forward/right. Direction must be computed in a **body frame**, obtained from sensor fusion (Step 3) and per-person calibration of the forward and right axes (Step 4).
-
-  Caveat: P002 was recorded in the early 15-s block protocol with free, repeated movements. A short, controlled calibration recording is needed to measure the axes precisely (Step 4).
+- **Gyroscope activity is strong for every direction:** 0.06–0.50 rad/s RMS, which is 5–40× the noise. Forearm translations rotate the elbow and shoulder, so the gyroscope carries direction information.
+- **Strength varies by direction.** RIGHT was the weakest (0.83 m/s² p95) and BACKWARD + LEFT among the strongest (1.89 m/s²). This argues for normalisation (calibration, fuzzy speed).
+- **No single watch axis separates the directions.** A single principal axis explains only 48–70 % of the accelerometer variance, and opposite directions (e.g. RIGHT vs LEFT) do not fall on opposite ends of one axis. **The direction must be computed in a body frame** (Step 3 fusion and Step 4 calibration), not from raw watch axes. This confirms the earlier result with independent data.
+- **Frequency.** 95 % of the movement power lies below about 7–15 Hz for the strong movements. For weak ones (RIGHT) the noise dominates the spectrum, so a **~15 Hz low-pass** still fits.
 
 ### 0.5 Parameters carried forward
 
 | Parameter | Value from Step 0 |
 |---|---|
-| Sample interval | use watch timestamps; median 10.04 ms; handle gaps > 50 ms |
-| Low-pass cut-off for movement | ~15 Hz |
-| Gravity estimate (until fusion) | low-pass ~0.3 Hz; to be replaced by the orientation filter |
-| Rest thresholds | ~4σ: ≈ 0.25 m/s² (acc), ≈ 0.07 rad/s (gyro), personalised later |
-| Gyroscope bias | estimated at rest; ≈ 0.003 rad/s |
+| Sample interval | watch timestamps; median 10.04 ms; gap flag > 50 ms |
+| Low-pass cut-off | ~15 Hz |
+| Gravity | track orientation (fusion); a fixed axis is wrong (tilt 9°–26° depending on posture) |
+| Rest thresholds | ~4σ: ≈ 0.27 m/s² (acc), ≈ 0.07 rad/s (gyro), personalised in Step 4 |
+| Gyroscope bias | estimate at rest and remove; up to ~0.01 rad/s (≈ 30°/min if not removed) |
 | Integration | only inside a detected movement, with a zero-velocity reset |
-| Direction frame | body frame (fusion + calibration), not raw watch axes |
+| Direction frame | body frame from fusion + calibration |
 
 ---
 

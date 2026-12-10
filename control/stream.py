@@ -51,10 +51,10 @@ class FrameBuilder:
 class LiveSource:
     """Frames from the watch in real time, via the existing receiver (no changes to it)."""
 
-    def __init__(self, on_frame, watch_ip=None, port=DATA_PORT, ctrl_port=CTRL_PORT, out_dir=None):
+    def __init__(self, on_frame, watch_ip=None, port=DATA_PORT, ctrl_port=CTRL_PORT, out_dir=None, path=None):
         self.builder = FrameBuilder(on_frame)
         out_dir = out_dir or os.path.join(REPO, "data", "control_runs")
-        self.rx = Receiver(watch_ip, out_dir=out_dir, port=port, ctrl_port=ctrl_port, on_sample=self._on_sample)
+        self.rx = Receiver(watch_ip, out_dir=out_dir, port=port, ctrl_port=ctrl_port, on_sample=self._on_sample, path=path)
         self.stop_ev = threading.Event()
         threading.Thread(target=self.rx.run, args=(self.stop_ev,), daemon=True).start()
 

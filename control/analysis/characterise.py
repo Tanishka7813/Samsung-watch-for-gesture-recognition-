@@ -1,10 +1,12 @@
 """Hybrid control - Step 0: characterise the real watch signals (analysis only, read-only on data/).
 
-    .venv\\Scripts\\python control\\analysis\\characterise.py              # all real sessions -> report + plots
+    .venv\\Scripts\\python control\\analysis\\characterise.py              # hybrid recordings (control/record.py)
+    .venv\\Scripts\\python control\\analysis\\characterise.py --phase3     # (old) ML collection recordings
     .venv\\Scripts\\python control\\analysis\\characterise.py --selftest   # checks of the maths on synthetic data
 
-Reads segment files written by tools/block_session.py (never modifies them). Only REAL sessions are used
-(session_metadata.json "simulated": false). Outputs:
+Default source: the hybrid approach's own recordings in data/control_runs/ (made with control/record.py), so the
+hybrid approach does not depend on the ML data collection. --phase3 reads the ML collection's segment files instead
+(read-only). Only REAL (non-simulated) recordings are used. Outputs:
     control/analysis/out/phase0_results.json   all numbers
     docs/img/hybrid/*.png                      plots used by docs/HYBRID_CONTROL.md
 
@@ -16,6 +18,7 @@ import numpy as np
 
 REPO = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 DATA = os.path.join(REPO, "data", "participants")
+RUNS = os.path.join(REPO, "data", "control_runs")
 OUT = os.path.join(REPO, "control", "analysis", "out")
 IMG = os.path.join(REPO, "docs", "img", "hybrid")
 G = 9.80665
@@ -32,6 +35,40 @@ def real_sessions():
             continue
         if not info.get("simulated") and man:
             yield d, info, man
+
+
+def control_runs(root=RUNS, include_simulated=False):
+    """Segments from hybrid recordings: yields (run_name, label, t, acc, gyro) per labelled time span."""
+    for d in sorted(glob.glob(os.path.join(root, "run_*"))):
+        try:
+            info = json.load(open(os.path.join(d, "info.json")))
+            events = list(csv.DictReader(open(os.path.join(d, "events.csv"))))
+        except (OSError, ValueError):
+            continue
+        if (info.get("simulated") and not include_simulated) or not events:
+            continue
+        rows = {}
+        for r in csv.DictReader(open(os.path.join(d, "raw.csv"))):
+            if r["laptop_ns"] != "0":  # before clock sync there is no laptop time to place the sample
+                rows.setdefault((r["sensor"], int(r["timestamp_ns"])), (int(r["laptop_ns"]), r["x"], r["y"], r["z"]))
+        for ev in events:
+            s0, s1 = int(ev["start_laptop_ns"]), int(ev["end_laptop_ns"])
+            acc, gyr = [], []
+            for (sensor, t), (ln, x, y, z) in rows.items():
+                if s0 <= ln < s1:
+                    (acc if sensor == "acc" else gyr).append((t, float(x), float(y), float(z)))
+            seg = _align(sorted(acc), sorted(gyr))
+            if seg:
+                yield os.path.basename(d), ev["label"], *seg
+
+
+def _align(acc, gyr):
+    if len(acc) < 10 or len(gyr) < 10:
+        return None
+    acc, gyr = np.array(acc), np.array(gyr)
+    t0 = acc[0, 0]
+    ta, tg = (acc[:, 0] - t0) / 1e9, (gyr[:, 0] - t0) / 1e9
+    return ta, acc[:, 1:], np.column_stack([np.interp(ta, tg, gyr[:, k]) for k in (1, 2, 3)])
 
 
 def load_segment(path):
@@ -81,7 +118,7 @@ def double_integrate(a, dt):
 
 
 # --- analysis ------------------------------------------------------------------------------------------------------
-def analyse():
+def analyse(source="control_runs"):
     os.makedirs(OUT, exist_ok=True)
     os.makedirs(IMG, exist_ok=True)
     import matplotlib
@@ -90,7 +127,12 @@ def analyse():
 
     res = {"sessions": [], "rest": {}, "timing": {}, "directions": {}, "drift": {}, "spectrum": {}}
     segs = []  # (participant, session, label, kind, rep, quality, t, acc, gyro)
-    for d, info, man in real_sessions():
+    if source == "control_runs":
+        for run, label, t, a, g in control_runs():
+            if run not in res["sessions"]:
+                res["sessions"].append(run)
+            segs.append(("-", run, label, "RUN", "", "OK", t, a, g))
+    for d, info, man in (real_sessions() if source == "phase3" else ()):
         res["sessions"].append(f"{info['participant']}/{info['session']} ({info['protocol'].get('mode', 'blocks')})")
         for m in man:
             if m.get("kind", "BLOCK") in ("RESET", "RELAX"):
@@ -99,7 +141,9 @@ def analyse():
             if s:
                 segs.append((info["participant"], info["session"], m["label"], m.get("kind", "BLOCK"), m.get("rep", ""),
                              m["quality"], *s))
-    assert segs, "no real recordings found under data/participants"
+    assert segs, ("no real hybrid recordings in data/control_runs - record one with: python -m control.record"
+                  if source == "control_runs" else "no real recordings found under data/participants")
+    res["source"] = source
 
     # timing: sample interval from watch timestamps
     dts = np.concatenate([np.diff(s[6]) for s in segs])
@@ -113,8 +157,14 @@ def analyse():
     if rest:
         acc = np.concatenate([s[7] for s in rest])
         gyr = np.concatenate([s[8] for s in rest])
+        whole_gyro_sd = gyr.std(0)
+        # sensor noise = the stillest 2 s inside REST (people rarely stay perfectly still for the whole span)
+        w = min(len(acc), int(2 / dt))
+        k = min(range(0, len(acc) - w + 1, max(1, w // 10)), key=lambda i: np.linalg.norm(gyr[i:i + w].std(0)))
+        acc, gyr = acc[k:k + w], gyr[k:k + w]
         g = acc.mean(0)
-        res["rest"] = {"segments": len(rest), "gravity_vector": np.round(g, 3).tolist(),
+        res["rest"] = {"segments": len(rest), "stillest_window_s": round(w * dt, 2),
+                       "gyro_sd_whole_rest_span": np.round(whole_gyro_sd, 4).tolist(), "gravity_vector": np.round(g, 3).tolist(),
                        "gravity_norm": round(float(np.linalg.norm(g)), 3),
                        "watch_tilt_deg_from_flat": round(float(np.degrees(np.arccos(abs(g[2]) / np.linalg.norm(g)))), 1),
                        "acc_noise_sd": np.round(acc.std(0), 4).tolist(), "gyro_bias": np.round(gyr.mean(0), 4).tolist(),
@@ -256,4 +306,4 @@ if __name__ == "__main__":
     if "--selftest" in sys.argv:
         selftest()
     else:
-        print(json.dumps(analyse(), indent=2))
+        print(json.dumps(analyse("phase3" if "--phase3" in sys.argv else "control_runs"), indent=2))

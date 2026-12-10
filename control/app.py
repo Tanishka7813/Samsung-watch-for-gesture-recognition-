@@ -80,7 +80,8 @@ def main():
     lbl_ctrl.pack(pady=4)
     pattern = {"t0": None}
     ttk.Button(win, text="Test pattern (cursor square, needs control ON)",
-               command=lambda: pattern.update(t0=time.monotonic())).pack()
+               command=lambda: (pattern.update(t0=time.monotonic()), print("LOG test pattern pressed, control",
+                                "ON" if cursor.enabled else "OFF", flush=True))).pack()
 
     fig = Figure(figsize=(10, 4.5), dpi=90)
     axes = [fig.add_subplot(2, 1, i + 1) for i in range(2)]
@@ -107,6 +108,7 @@ def main():
                 state["i"] += 1
         ev = cursor.poll_hotkeys()
         if ev:
+            print(f"LOG hotkey -> {ev}", flush=True)
             on = cursor.enabled
             v_ctrl.set(("CONTROL ON" if on else "CONTROL OFF") + "  (F8 = on/off, F9 = emergency stop)")
             lbl_ctrl.config(fg="red" if on else "gray")
@@ -117,7 +119,13 @@ def main():
             cursor.move_velocity(vx, vy, dt)
             if (vx, vy) == (0.0, 0.0):
                 pattern["t0"] = None
+                print("LOG test pattern finished", flush=True)
         tick["n"] += 1
+        if tick["n"] % 200 == 0:  # console log every ~2 s (for test reports)
+            f = pipe.recent[-1] if pipe.recent else None
+            print(f"LOG {pipe.rate:.1f} fps frames={pipe.count} gaps={pipe.gaps} {pipe.stats()} control="
+                  f"{'ON' if cursor.enabled else 'OFF'}" + (f" acc={tuple(round(v, 2) for v in f.acc)} "
+                  f"gyro={tuple(round(v, 2) for v in f.gyro)}" if f else ""), flush=True)
         if tick["n"] % 5 == 0:
             with pipe.lock:
                 fr = list(pipe.recent)
