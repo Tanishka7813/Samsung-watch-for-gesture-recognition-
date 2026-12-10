@@ -174,7 +174,7 @@ Later steps reset their integrators when `gap` is set instead of integrating acr
 **Cursor safety:**
 - **Enable:** nothing moves until the operator presses **F8**, which toggles control. **F9** is an emergency stop and always disables it.
 - **Global hotkeys:** both keys are read with `GetAsyncKeyState`, so they work even when the control window is not focused.
-- **Limits:** speed is capped (`max_speed`, default 2500 px/s, direction kept) and so is the single step per update (`max_step`, 60 px).
+- **Limits:** speed is capped (`max_speed`, default 600 px/s, direction kept; lowered from 2500 so nothing can ever exceed 600) and so is the single step per update (`max_step`, 60 px).
 - **Sub-pixel accumulation:** fractional motion is carried over, so slow speeds still move smoothly.
 
   px_k = ⌊r_{k−1} + v·Δt⌋,  r_k = r_{k−1} + v·Δt − px_k

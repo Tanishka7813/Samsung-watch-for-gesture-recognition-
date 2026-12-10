@@ -63,6 +63,15 @@ class Step1PipelineTests(unittest.TestCase):
         self.assertEqual(test_pattern_velocity(0.5), (300.0, 0.0))
         self.assertEqual(test_pattern_velocity(4.5), (0.0, 0.0))
 
+    def test_default_cap_is_600(self):
+        from control.cursor import Cursor
+        c = Cursor(dry_run=True)
+        self.assertEqual(c.max_speed, 600)
+        c.enabled = True
+        steps = [c.move_velocity(5000, 5000, 0.01) for _ in range(100)]  # 1 s asking for ~7000 px/s
+        dist = (sum(dx for dx, _ in steps) ** 2 + sum(dy for _, dy in steps) ** 2) ** 0.5
+        self.assertLessEqual(dist, 601)                            # at most 600 px in 1 s, whatever is asked
+
     def _pattern(self):
         from control.cursor import Cursor, TestPattern
         c = Cursor(dry_run=True)
@@ -79,7 +88,7 @@ class Step1PipelineTests(unittest.TestCase):
         self.assertAlmostEqual(sum(abs(dx) + abs(dy) for dx, dy in c.moves), p.speed, delta=2)  # moved ~speed px in 1 s
         p.set_speed(10_000)
         self.assertEqual(p.speed, TestPattern.MAX_SPEED)          # slider clamped
-        self.assertLessEqual(TestPattern.MAX_SPEED, c.max_speed)  # never above the 2500 px/s cap
+        self.assertLessEqual(TestPattern.MAX_SPEED, c.max_speed)  # never above the 600 px/s cap
         p.set_speed(1)
         self.assertEqual(p.speed, TestPattern.MIN_SPEED)
         c2 = Cursor(max_speed=50, dry_run=True)

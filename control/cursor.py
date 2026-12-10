@@ -29,7 +29,7 @@ def _move_by(dx, dy):
 
 
 class Cursor:
-    def __init__(self, max_speed=2500.0, max_step=60, dry_run=False):
+    def __init__(self, max_speed=600.0, max_step=60, dry_run=False):
         self.max_speed, self.max_step, self.dry_run = max_speed, max_step, dry_run or not _IS_WIN
         self.enabled = False
         self.acc_x = self.acc_y = 0.0  # sub-pixel remainder
