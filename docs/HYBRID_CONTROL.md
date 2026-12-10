@@ -193,3 +193,17 @@ Later steps reset their integrators when `gap` is set instead of integrating acr
 1. On the watch, tap Start in Gesture Capture, then run `python -m control.app`.
 2. The window should show "streaming", about 100 frames/s and the live latency (median expected about 30 ms).
 3. Press F8, then *Test pattern*: the cursor traces a square. Press F9 to stop.
+
+
+### 1.x Live check with the physical watch (2026-12-10)
+
+| Measure | Result |
+|---|---|
+| Duration | about 8.5 min, 51 684 frames |
+| Frame rate | 100 fps |
+| Gaps (> 50 ms) | 1 |
+| Latency, watch → laptop | median 14 ms, p95 24 ms (about 25 / 100 ms in the first seconds, while the clock offset settled) |
+| F8 on/off | works (logged 9 enable/stop cycles) |
+| Test pattern | draws the square when control is ON; does nothing when control is OFF |
+
+**Verdict:** the live pipeline and safe cursor output work with the real watch.

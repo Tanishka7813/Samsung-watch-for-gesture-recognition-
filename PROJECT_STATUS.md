@@ -199,5 +199,5 @@ The roadmap is in `docs/HYBRID_CONTROL.md`, with steps 0–9. The code lives in 
 **Step 1, live pipeline and safe cursor output (built 2026-12-10):**
 - **Files:** `control/stream.py` (live frames through the unchanged receiver, and replay), `control/cursor.py` (SendInput with F8 on/off, F9 emergency stop, speed and step caps, sub-pixel accumulation) and `control/app.py` (status, latency, graphs, test pattern).
 - **Tested:** unit tests and a **[SIMULATED]** live-source test (about 100 Hz, gaps flagged). A real P002 replay gave 20 506 frames at a median 10.04 ms with 53 gaps. The app was smoke-tested with that replay.
-- **Pending:** a physical-watch live check (latency, test pattern with F8).
+- **Physical-watch live check (2026-12-10, done):** about 8.5 min, 51 684 frames at 100 fps, 1 gap, latency median 14 ms / p95 24 ms. F8 toggled control and the test pattern drew its square; with control off, the test pattern did nothing. **Step 1 works.**
 - **Next:** Step 2, signal processing.
