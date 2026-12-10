@@ -203,4 +203,12 @@ The roadmap is in `docs/HYBRID_CONTROL.md`, with steps 0–9. The code lives in 
   - **Speed:** exact-pixel moves (no Windows mouse acceleration), 80 px/s by default with a 20–400 px/s slider.
   - **Safety:** it refuses to start while control is OFF, and F8 off, F9 or Stop cancels it for good.
   - **Tests:** 6 new safety tests.
-- **Next:** Step 2, signal processing.
+- **Speed cap:** lowered from 2 500 to 600 px/s, with a test (approved by the user).
+
+**Step 2, signal cleaning (built 2026-12-10):**
+- **File:** `control/clean.py`. 15 Hz Butterworth low-pass on acc and gyro, a separate >15 Hz tap path for DOUBLE_TAP, gyro bias learnt while still, a first gravity estimate, a STILL/MOVING detector with 150 ms hysteresis (tilt-independent stop test) and a 0–1 movement strength. It does not move the cursor.
+- **Dashboard:** raw vs cleaned graphs, tap path, STILL/MOVING light and strength bar in `control/app.py`.
+- **Checked on the real hybrid recordings** (`control/analysis/clean_check.py`): REST 93.6 % STILL in the still run; movements 83–100 % MOVING in that run; DOUBLE_TAP 4.2 m/s² in the tap path vs 0.4–0.6 for arm movements; learnt bias ~0.01 rad/s as in Step 0.
+- **Tested:** 5 new synthetic tests (filter response, bias, hysteresis at a new tilt, tap impulse, gap reset); all 22 tests pass.
+- **Known limit:** with gravity frozen during a movement, wrist rotation pollutes the movement acceleration; Step 3 fusion fixes this.
+- **Next:** live check of Step 2 with the watch, then Step 3, sensor fusion.

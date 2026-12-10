@@ -224,5 +224,70 @@ class HybridRecordingTests(unittest.TestCase):
             self.assertEqual(acc.shape[1], 3)
 
 
+class Step2CleanTests(unittest.TestCase):
+    """Signal cleaning on synthetic 100 Hz frames (no watch, no cursor)."""
+
+    G = (1.13, -1.13, 9.69)  # Step 0 resting gravity
+
+    def setUp(self):
+        sys.path.insert(0, ROOT)
+
+    def _run(self, acc_fn, gyro_fn=lambda t: (0.0, 0.0, 0.0), seconds=5.0, c=None, gap_at=None):
+        from control.clean import Cleaner
+        from control.stream import Frame
+        c = c or Cleaner()
+        out = []
+        for k in range(int(seconds * 100)):
+            t = k / 100
+            out.append(c.update(Frame(k, 0, acc_fn(t), gyro_fn(t), 0.0 if k == 0 else 0.01, k == gap_at)))
+        return c, out
+
+    def test_lowpass_keeps_movement_cuts_40hz(self):
+        import math
+        for hz, lo, hi in ((5, 0.9, 1.1), (40, 0.0, 0.2)):
+            _, out = self._run(lambda t: (math.sin(2 * math.pi * hz * t), 0.0, 9.8), seconds=2)
+            amp = max(abs(r.acc_lp[0]) for r in out[100:])
+            self.assertTrue(lo <= amp <= hi, (hz, amp))
+
+    def test_gyro_bias_learnt_and_removed_while_still(self):
+        c, out = self._run(lambda t: self.G, lambda t: (0.01, -0.008, 0.012), seconds=10)
+        self.assertTrue(out[-1].still)
+        for b, true in zip(c.bias, (0.01, -0.008, 0.012)):
+            self.assertAlmostEqual(b, true, delta=0.001)
+        self.assertLess(max(abs(v) for v in out[-1].gyro), 0.001)
+
+    def test_still_moving_with_hysteresis_and_new_tilt(self):
+        import math, random
+        rnd = random.Random(1)
+        tilted = (3.35, -1.13, 9.16)  # same |g|, about 20° turned
+
+        def acc(t):
+            if 2 <= t < 2.5:  # a 0.5 s push, ±1.5 m/s²
+                return (self.G[0] + 1.5 * math.sin(2 * math.pi * 2 * (t - 2)), self.G[1], self.G[2])
+            base = self.G if t < 2 else tilted
+            return tuple(v + rnd.gauss(0, 0.06) for v in base)  # Step 0 accelerometer noise
+        gyro = lambda t: (0.8, 0.0, 0.0) if 2 <= t < 2.5 else tuple(rnd.gauss(0, 0.015) for _ in range(3))
+        c, out = self._run(acc, gyro, seconds=4)
+        st = [r.still for r in out]
+        self.assertTrue(all(st[50:200]))                   # still before the push, noise does not trigger
+        self.assertFalse(any(st[201:250]))                 # MOVING during the push
+        self.assertTrue(all(st[290:]))                     # STILL again at the NEW tilt (|a| = |g|)
+        self.assertEqual(sum(a != b for a, b in zip(st, st[1:])), 3)  # no flicker: still, moving, still
+        self.assertTrue(all(r.strength == 0 for r in out if r.still))
+        self.assertTrue(max(r.strength for r in out) > 0.5)
+        self.assertAlmostEqual(c.g[0], tilted[0], delta=0.1)  # gravity re-learnt at the new tilt
+
+    def test_tap_path_keeps_impulse(self):
+        _, out = self._run(lambda t: (self.G[0] + (3.0 if round(t * 100) == 300 else 0.0), *self.G[1:]), seconds=4)
+        self.assertGreater(out[300].tap, 2.0)                                      # spike survives in the tap path
+        self.assertLess(max(abs(r.acc_lp[0] - self.G[0]) for r in out), 1.5)    # the low-pass alone halves it
+
+    def test_gap_resets_filters(self):
+        _, out = self._run(lambda t: self.G if t < 1 else (0.0, 0.0, 9.8), seconds=2, gap_at=100)
+        for v, want in zip(out[100].acc_lp, (0.0, 0.0, 9.8)):
+            self.assertAlmostEqual(v, want)                   # no filter transient across the gap
+        self.assertFalse(out[100].still)                      # stillness must be re-established after a gap
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -13,8 +13,8 @@ Roadmap:
 | Step | Content |
 |---|---|
 | 0 | Characterise the signals *(done, below)* |
-| 1 | Live pipeline and safe cursor |
-| 2 | Filtering and gravity removal |
+| 1 | Live pipeline and safe cursor *(done)* |
+| 2 | Filtering and gravity removal *(built, below; live check pending)* |
 | 3 | Sensor fusion (orientation) |
 | 4 | Personal calibration |
 | 5 | Direction FSM |
@@ -227,9 +227,61 @@ Later steps reset their integrators when `gap` is set instead of integrating acr
 **Fixes (`control/cursor.py`, `control/app.py`):**
 - **Exact cursor moves:** the cursor is moved by exact pixels (`GetCursorPos` + `SetCursorPos`), so Windows pointer speed and acceleration no longer apply.
 - **Clear label:** the pattern sits in a box labelled "Automated cursor-driver test – NOT hand control (the watch is not used)".
-- **Slower and adjustable:** the default speed is **80 px/s** (200 px square, 2.5 s per side). A slider sets 20–400 px/s, never above the 2 500 px/s cap. A UI stall advances at most 50 ms, so no jumps.
+- **Slower and adjustable:** the default speed is **80 px/s** (200 px square, 2.5 s per side). A slider sets 20–400 px/s, never above the speed cap (now 600 px/s). A UI stall advances at most 50 ms, so no jumps.
 - **Safe start and stop:**
   - The pattern **refuses to start while control is OFF**.
   - **F8 off, F9 or "Stop test pattern" cancels it at once and for good;** it never resumes, and a new start is needed.
   - Any movement while control is OFF is still blocked in the cursor driver itself.
 - **Tests:** 6 new tests cover the slow default and clamped slider, refusal while OFF, F9 stop without resume, F8-off stop, the stop button, square closure, and the stall cap.
+
+---
+
+## Step 2 – Signal cleaning (2026-12-10)
+
+`control/clean.py`: one `Cleaner` per stream, fed Frames in time order. It only produces cleaned signals; **nothing in this step moves the cursor**. The control app shows them live.
+
+**1. Movement low-pass (15 Hz).** 2nd-order Butterworth, bilinear transform at the nominal 100 Hz, applied to acceleration and gyroscope:
+
+  K = tan(π·f_c/f_s),  b₀ = K²/(1+√2K+K²), b₁ = 2b₀, b₂ = b₀,  a₁ = 2(K²−1)/(…), a₂ = (1−√2K+K²)/(…)
+  y_k = b₀x_k + b₁x_{k−1} + b₂x_{k−2} − a₁y_{k−1} − a₂y_{k−2}
+
+Unity gain at DC, −3 dB at 15 Hz, a 5 Hz movement passes (> 0.9) and 40 Hz is cut (< 0.2). Delay ≈ 15 ms. The filter starts in steady state and **restarts at every gap**, so it never smooths across missing data.
+
+**2. Tap path.** tap = |a_raw − a_lp|, the part above ~15 Hz. DOUBLE_TAP lives up to ~42 Hz (Step 0), so the movement filter would smear it; this second path keeps it for the later tap detector.
+
+**3. STILL / MOVING detector** (hysteresis, thresholds ≈ 4σ of the Step 0 noise):
+- d = | |a_lp| − |g| |, the tilt-independent acceleration change, and ω = |gyro − bias|.
+- STILL → MOVING at once when d > 0.3 m/s², |a_lp − g| > 0.3 m/s² (a push across gravity barely changes |a|) or ω > 0.1 rad/s.
+- MOVING → STILL only after **150 ms** with d < 0.3 and ω < 0.1. Only tilt-independent checks are used here, because the hand usually ends a movement at a new tilt and g is then out of date.
+
+**4. Gyro bias.** While STILL, a running average b ← b + (Δt/2 s)(ω_lp − b); the output is ω_lp − b. This removes the ≈ 0.01 rad/s offset (≈ 30°/min if integrated).
+
+**5. First gravity estimate.** While STILL, g ← g + (Δt/0.3 s)(a_lp − g); on entering STILL, g is reset to the current a_lp (the new resting tilt). Movement acceleration a_lin = a_lp − g, with g frozen while moving. **Limitation:** turning the wrist by 20° during a movement alone adds ≈ 3.4 m/s² to a_lin; Step 3 (fusion) tracks gravity through the movement.
+
+**6. Movement strength** (0 when STILL): s = min(1, max(d / 1.0 m/s², ω / 1.2 rad/s)). The scales are the 95th percentiles while MOVING in the hybrid recordings. a_lin is deliberately *not* used, because of the tilt limitation above. This is a first value for the later fuzzy speed (Step 7).
+
+**Check on the real hybrid recordings** (`control/analysis/clean_check.py`, each run cleaned as one continuous stream):
+
+| Label | % STILL, run 175011 | % STILL, run 174044 | Strength median (175011) | Tap path p95 (175011) |
+|---|---|---|---|---|
+| REST | **93.6** | 25.7 | 0.00 | 0.17 m/s² |
+| FORWARD | 9.2 | 24.0 | 0.30 | 0.47 |
+| BACKWARD | 7.3 | 23.9 | 0.37 | 0.42 |
+| RIGHT | 5.9 | 40.8 | 0.64 | 0.41 |
+| LEFT | 0.1 | 8.0 | 0.72 | 0.61 |
+| FORWARD + RIGHT | 2.6 | 50.5 | 0.56 | 0.42 |
+| FORWARD + LEFT | 8.5 | 8.2 | 0.38 | 0.53 |
+| BACKWARD + RIGHT | 5.3 | 17.2 | 0.40 | 0.50 |
+| BACKWARD + LEFT | 16.8 | 1.8 | 0.51 | 0.46 |
+| DOUBLE_TAP | 6.3 | – | 0.36 | **4.20** |
+
+- **REST:** 93.6 % STILL in the run where the hand was really still. In run 174044 the REST span was not still (Step 0 already found gyro σ up to 0.18 rad/s there), and the detector correctly reports movement.
+- **Movements** read MOVING 83–100 % of the time in run 175011 (50–98 % in run 174044); the STILL frames are the pauses between repetitions.
+- **Taps survive:** in the tap path DOUBLE_TAP reaches 4.2 m/s² (p95), about 8× the arm movements (0.4–0.6).
+- **Gyro bias** learnt by the end of the runs: (−0.006, 0.007, 0.003) and (−0.015, 0.005, 0.010) rad/s, the same size as in Step 0.
+
+**Dashboard** (`python -m control.app`, live or `--replay data\control_runs\run_…\raw.csv`): raw (faint) vs cleaned acceleration and gyroscope, the tap path, a **STILL / MOVING** light and a movement-strength bar. The console log every ~2 s adds STILL/MOVING, strength and the current bias.
+
+**Tests** (`tests/test_control.py`, `Step2CleanTests`, synthetic 100 Hz frames): 5 Hz passes and 40 Hz is cut; the bias is learnt and removed; still → push → still at a **new tilt** with no flicker, gravity re-learnt; a tap impulse survives in the tap path; a gap restarts the filters and the still detection.
+
+**Live check (to do with the user):** run `python -m control.app` with the watch streaming. Expected: STILL with the hand resting, MOVING during each movement and back to STILL within ~0.2 s after, the strength bar following the movement size, and clear spikes in the tap path for DOUBLE_TAP.
