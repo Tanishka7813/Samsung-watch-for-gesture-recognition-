@@ -45,7 +45,19 @@ class Receiver:
         self.out.write("recv_ns,seq,sensor,timestamp_ns,laptop_ns,x,y,z\n")
 
     def ping(self):
-        self.sock.sendto(f"GWG_PING {now_ns()}".encode(), self.ping_to)
+        msg = f"GWG_PING {now_ns()}".encode()
+        targets = [self.ping_to]
+        if self.watch is None and self.ping_to[0] == "255.255.255.255":
+            # Windows may send 255.255.255.255 out of a virtual adapter only; also try each LAN's own broadcast.
+            # shortcut: assumes /24 home networks; pass --watch <ip> on other netmasks
+            for ip in socket.gethostbyname_ex(socket.gethostname())[2]:
+                if not ip.startswith("127."):
+                    targets.append((ip.rsplit(".", 1)[0] + ".255", self.ping_to[1]))
+        for t in targets:
+            try:
+                self.sock.sendto(msg, t)
+            except OSError:
+                pass  # an adapter without a route; the others still go out
 
     def handle(self, data, addr, recv_ns):
         text = data.decode(errors="replace")

@@ -162,6 +162,7 @@ class BlockSession:
             json.dump(info, f, indent=2)
 
     def close(self, ended_early=False):
+        time.sleep(1.5)  # keep receiving: Wi-Fi power saving can delay the last block's packets by ~1 s
         self.stop_ev.set()
         time.sleep(0.4)  # receiver exits within its 0.2 s timeout and closes the raw file
         self.events.close()
@@ -345,6 +346,10 @@ def gui(args):
                            ("Age band", v_age, ["", "<18", "18-29", "30-44", "45-59", "60+"])):
         ttk.Label(top, text=lbl).pack(side="left", padx=(10, 2))
         ttk.Combobox(top, textvariable=var, values=vals, width=7, state="readonly").pack(side="left")
+    ip_file = os.path.join(root_dir, "last_watch_ip.txt")
+    v_ip = tk.StringVar(value=args.watch or (open(ip_file).read().strip() if os.path.exists(ip_file) else ""))
+    ttk.Label(top, text="Watch IP").pack(side="left", padx=(10, 2))
+    ttk.Entry(top, textvariable=v_ip, width=14).pack(side="left")  # empty = broadcast discovery
     ttk.Label(top, text=f"   Protocol: {proto['name'] if 'name' in proto else proto['source']}  "
                         f"({n_blocks} × {proto['block_s']} s = {proto['total_min']} min recorded)").pack(side="left")
 
@@ -429,7 +434,7 @@ def gui(args):
             return
         try:
             st["s"] = BlockSession(root_dir, pid, {"wrist": v_wrist.get(), "handedness": v_hand.get(),
-                                                   "age_band": v_age.get()}, proto, watch_ip=args.watch)
+                                                   "age_band": v_age.get()}, proto, watch_ip=v_ip.get().strip() or None)
         except OSError as e:
             messagebox.showerror("Network", f"Could not open UDP port {DATA_PORT}: {e}\n"
                                             "Is receiver.py or another collector running?")
@@ -491,6 +496,10 @@ def gui(args):
         if not s:
             return
         ok, stats = s.watch_status()
+        if ok and s.rx.watch and not s.rx.watch.startswith("127.") and not st.get("ip_saved"):
+            with open(ip_file, "w") as f:  # remembered for next time (broadcast discovery can be blocked by routers)
+                f.write(s.rx.watch)
+            st["ip_saved"] = True
         src = s.rx.watch or "?"
         src += "  (SIMULATED - not real data)" if src.startswith("127.") else ""
         v_status.set((f"● streaming from {src}   " if ok else "○ NO DATA - tap Start on the watch   ") + stats)
@@ -513,7 +522,8 @@ def gui(args):
             elif not ok:
                 v_prompt.set("Waiting for watch…")
                 v_big.set("")
-                v_instr.set("Open Gesture Capture on the watch and tap Start")
+                v_instr.set("Open Gesture Capture on the watch and tap Start. If it never connects, end the session, "
+                            "enter the watch's IP (Settings > Connections > Wi-Fi) in 'Watch IP' and start again.")
             else:
                 st["t_start"] = st["t_start"] or time.monotonic()
                 action = proto.get("cursor_action", {}).get(label)

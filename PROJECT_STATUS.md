@@ -95,8 +95,24 @@ Last updated: 2026-12-10 (block sessions added)
 - REST = STOP.
 - DOUBLE_TAP (thumb + index + middle, twice) = START, and is now in the default sequence (10 gestures × 6 = 60 blocks).
 
+**Tested, PHYSICAL WATCH (2026-12-10):** quick protocol, 10 × 15 s, participant P002 (the author), left wrist, watch at 192.168.1.44.
+
+The session ran end to end:
+- **Blocks:** all 10 were recorded, segmented and labelled.
+- **Samples:** 1,358–1,464 per sensor per block, against ~1,490 expected.
+- **Boundaries:** 15.00 s each on both clocks.
+- **Quality:** 9 blocks WARN and 1 FAIL:
+  - The WARNs come from Wi-Fi packet loss of 14–47 packets per block (about 2–6 %), plus a few gaps of 110–150 ms.
+  - The FAIL is the last block (DOUBLE_TAP), which is missing its final ~1.07 s. The session closed before those packets arrived.
+
+**Fixes after this test:**
+- The receiver now waits 1.5 s before closing.
+- Discovery could not find the watch because the router blocks broadcasts. There is now a **Watch IP** box (remembered between sessions), and discovery also tries each LAN's subnet broadcast.
+
+**Next candidate:** reduce Wi-Fi packet loss on the watch, e.g. with a low-latency `WifiLock` while streaming.
+
 **Pending:**
-- An end-to-end session with the physical watch, to confirm data comes from the watch, not the simulator.
+- Full 15-min sessions with the physical watch, to confirm data comes from the watch, not the simulator.
 - Then data collection: the author plus 10–20 participants.
 
 ## Phase 4: model training (planned)

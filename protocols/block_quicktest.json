@@ -1,0 +1,46 @@
+{
+  "name": "block_quicktest",
+  "description": "Quick check: one 15-second block of each of the 10 gestures (2.5 min recorded).",
+  "block_s": 15,
+  "total_min": 2.5,
+  "countdown_s": 3,
+  "break_s": 0,
+  "sequence": [
+    "FORWARD",
+    "BACKWARD",
+    "RIGHT",
+    "LEFT",
+    "FORWARD_RIGHT",
+    "FORWARD_LEFT",
+    "BACKWARD_RIGHT",
+    "BACKWARD_LEFT",
+    "REST",
+    "DOUBLE_TAP"
+  ],
+  "cursor_action": {
+    "FORWARD": "UP",
+    "BACKWARD": "DOWN",
+    "RIGHT": "RIGHT",
+    "LEFT": "LEFT",
+    "FORWARD_RIGHT": "UP-RIGHT",
+    "FORWARD_LEFT": "UP-LEFT",
+    "BACKWARD_RIGHT": "DOWN-RIGHT",
+    "BACKWARD_LEFT": "DOWN-LEFT",
+    "REST": "STOP",
+    "DOUBLE_TAP": "START"
+  },
+  "instructions": {
+    "FORWARD": "Move your whole forearm and hand FORWARD (away from you), wrist straight. Repeat naturally until the block ends.",
+    "BACKWARD": "Move your whole forearm and hand BACKWARD (toward you), wrist straight. Repeat naturally until the block ends.",
+    "RIGHT": "Move your whole forearm and hand to the RIGHT, wrist straight. Repeat naturally until the block ends.",
+    "LEFT": "Move your whole forearm and hand to the LEFT, wrist straight. Repeat naturally until the block ends.",
+    "FORWARD_RIGHT": "Move your whole forearm and hand diagonally FORWARD and RIGHT. Repeat naturally until the block ends.",
+    "FORWARD_LEFT": "Move your whole forearm and hand diagonally FORWARD and LEFT. Repeat naturally until the block ends.",
+    "BACKWARD_RIGHT": "Move your whole forearm and hand diagonally BACKWARD and RIGHT. Repeat naturally until the block ends.",
+    "BACKWARD_LEFT": "Move your whole forearm and hand diagonally BACKWARD and LEFT. Repeat naturally until the block ends.",
+    "REST": "Keep your hand relaxed and still for the whole block.",
+    "UP": "Move your whole forearm and hand UP, wrist straight. Repeat naturally until the block ends.",
+    "DOWN": "Move your whole forearm and hand DOWN, wrist straight. Repeat naturally until the block ends.",
+    "DOUBLE_TAP": "Tap thumb against index + middle fingers twice, quickly. Repeat naturally until the block ends."
+  }
+}

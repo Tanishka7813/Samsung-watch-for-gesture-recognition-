@@ -59,6 +59,7 @@ python -m venv .venv
 - **The watch drops off ADB.** It switches Wi-Fi off when the screen sleeps or a Bluetooth phone is near. Keep the Wireless debugging screen open, or briefly turn Bluetooth off on the watch.
 - **The laptop and watch are on different subnets** (for example, a 2.4 GHz and a 5 GHz network). Automatic discovery won't work; put both on the same network.
 - **Windows Firewall.** Python must be allowed to receive UDP on port 5005. Windows asks the first time it runs.
+- **Watch not found by the laptop.** Some routers block the laptop's broadcast discovery. Enter the watch's IP (Settings > Connections > Wi-Fi > your network) in the block session's **Watch IP** box, or pass `--watch <ip>` to the tools. The last working IP is remembered.
 - **Stream throughput.** Streaming itself does not need ADB. It only needs the watch app recording (Start tapped) on the same network as the laptop.
 
 ## Notes
