@@ -118,3 +118,55 @@ The tables are RMS of gravity-free acceleration and of the gyroscope per watch a
 | Gyroscope bias | estimated at rest; ≈ 0.003 rad/s |
 | Integration | only inside a detected movement, with a zero-velocity reset |
 | Direction frame | body frame (fusion + calibration), not raw watch axes |
+
+---
+
+## Step 1 – Live pipeline and safe cursor output (2026-12-10)
+
+**Run it** (uses UDP port 5005, like the collection apps, so run one at a time):
+
+```powershell
+.\.venv\Scripts\python -m control.app                    # live watch (Watch IP: last used)
+.\.venv\Scripts\python -m control.app --watch 192.168.1.8
+.\.venv\Scripts\python -m control.app --replay data\participants\P002\session_001\raw\sensor_stream.csv
+```
+
+| File | Role |
+|---|---|
+| `control/stream.py` | **Frames** for the controller. Live: `LiveSource` wraps the existing `tools/receiver.Receiver` through its `on_sample` hook, with no changes to the receiver. Replay: `replay_frames()` reads recorded CSVs, de-duplicated and sorted by watch timestamp. |
+| `control/cursor.py` | Windows `SendInput` (ctypes, no new dependency) with the safety rules below. |
+| `control/app.py` | Status window: stream rate, gaps, end-to-end latency, latest acc/gyro values, live graphs, test pattern. |
+
+**Frame model.** A frame is one accelerometer sample paired with the most recent gyroscope sample (zero-order hold). It holds:
+- `t_ns`: watch sensor time
+- `laptop_ns`: the same instant on the laptop clock, from the receiver's clock offset
+- `acc` and `gyro`: (x, y, z)
+- `dt`: Δtₖ = tₖ − tₖ₋₁, from the watch timestamps
+- `gap`: set when Δt > 50 ms or the held gyro sample is older than 50 ms
+
+Later steps reset their integrators when `gap` is set instead of integrating across missing data. Duplicate or out-of-order accelerometer samples are dropped.
+
+**Latency.** End-to-end latency is `now_ns() − laptop_ns(sample)`: the time from the watch sample to processing on the laptop, both on the laptop clock. In replay it isn't measured, because the recording's clock is not live.
+
+**Cursor safety:**
+- **Enable:** nothing moves until the operator presses **F8**, which toggles control. **F9** is an emergency stop and always disables it.
+- **Global hotkeys:** both keys are read with `GetAsyncKeyState`, so they work even when the control window is not focused.
+- **Limits:** speed is capped (`max_speed`, default 2500 px/s, direction kept) and so is the single step per update (`max_step`, 60 px).
+- **Sub-pixel accumulation:** fractional motion is carried over, so slow speeds still move smoothly.
+
+  px_k = ⌊r_{k−1} + v·Δt⌋,  r_k = r_{k−1} + v·Δt − px_k
+
+- **Tests:** `dry_run=True` records moves without touching the real cursor.
+
+**Tests** (`tests/test_control.py`, simulated or synthetic data only; the real cursor is never moved):
+- Frame pairing, duplicate removal and gap flagging.
+- Replay ordering and de-duplication.
+- Cursor safety: disabled means no motion, sub-pixel accumulation (100 × 0.5 px = 50 px), the speed cap and the step cap.
+- **[SIMULATED]** live source: about 100 Hz frames from the simulated watch, every frame clock-synced, and an injected 0.2-s dropout flagged as a gap.
+
+**Real recording replayed (P002):** 20 506 frames, median Δt 10.04 ms, 53 gaps. This matches Step 0.
+
+**Physical-watch check (to do with the user):**
+1. On the watch, tap Start in Gesture Capture, then run `python -m control.app`.
+2. The window should show "streaming", about 100 frames/s and the live latency (median expected about 30 ms).
+3. Press F8, then *Test pattern*: the cursor traces a square. Press F9 to stop.
