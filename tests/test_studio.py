@@ -237,5 +237,14 @@ class LiveDotTests(unittest.TestCase):
         self.assertLess(abs(vy), vx / 3)
 
 
+class StudioSessionTests(unittest.TestCase):
+    def test_selftest_passes(self):
+        import subprocess
+        r = subprocess.run([sys.executable, os.path.join(REPO, "tools", "studio.py"), "--selftest"],
+                           capture_output=True, text=True, timeout=300, cwd=REPO)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("studio selftest OK", r.stdout)
+
+
 if __name__ == "__main__":
     unittest.main()
