@@ -26,6 +26,13 @@ DOT_R, LIVE_R = 14, 10
 BG = "#fafaf8"
 
 
+def next_session_no(root, pid):  # the number block_session.new_session_dir will give, without creating the folder
+    base = os.path.join(root, pid)
+    nums = [int(m.group(1)) for d in (os.listdir(base) if os.path.isdir(base) else [])
+            if (m := re.fullmatch(r"session_(\d+)", d))]
+    return max(nums, default=0) + 1
+
+
 def mmss(sec):
     sec = max(0, int(sec))
     return f"{sec // 60:02d}:{sec % 60:02d}"
@@ -79,13 +86,16 @@ class App:
         self.cb_pid = lock(ttk.Combobox(L, textvariable=self.v_pid, values=list(self.parts) + [NEW], state="readonly",
                                         width=14))
         self.cb_pid.pack(anchor="w")
+        self.v_wrist, self.v_hand, self.v_age = tk.StringVar(value="left"), tk.StringVar(value="right"), tk.StringVar()
+        wf = ttk.Frame(L)  # the wrist can change from session to session: always shown, defaults to the registered one
+        wf.pack(anchor="w")
+        ttk.Label(wf, text="Wrist (this session)").pack(side="left", padx=(0, 6))
+        lock(ttk.Combobox(wf, textvariable=self.v_wrist, values=["left", "right"], width=7, state="readonly")).pack(side="left")
         self.nf = nf = ttk.Frame(L)  # shown only for a new participant
         self.new_pid = tk.StringVar(value=next_participant_id(self.a.root)[0])
         ttk.Label(nf, text="New ID").grid(row=0, column=0, sticky="w")
         ttk.Label(nf, textvariable=self.new_pid).grid(row=0, column=1, sticky="w")
-        self.v_wrist, self.v_hand, self.v_age = tk.StringVar(value="left"), tk.StringVar(value="right"), tk.StringVar()
-        for r, (lbl, var, vals) in enumerate((("Wrist", self.v_wrist, ["left", "right"]),
-                                              ("Dominant hand", self.v_hand, ["right", "left", "both"]),
+        for r, (lbl, var, vals) in enumerate((("Dominant hand", self.v_hand, ["right", "left", "both"]),
                                               ("Age band", self.v_age, ["", "<18", "18-29", "30-44", "45-59", "60+"])), 1):
             ttk.Label(nf, text=lbl).grid(row=r, column=0, sticky="w", padx=(0, 6))
             cb = lock(ttk.Combobox(nf, textvariable=var, values=vals, width=7, state="readonly"))
@@ -214,6 +224,7 @@ class App:
             self.nf.pack(anchor="w", pady=2, after=self.cb_pid)
         else:
             self.nf.pack_forget()
+            self.v_wrist.set(self.parts.get(self.v_pid.get(), {}).get("wrist") or "left")
         ok = not new and LiveDot.for_participant(self.v_pid.get(), self.cal_root) is not None
         self.cb_live.state(["!disabled"] if ok else ["disabled"])
         if not ok:
@@ -297,8 +308,9 @@ class App:
         pid = (self.new_pid.get() if new else self.v_pid.get()).strip().upper()
         if not re.fullmatch(r"P\d{3}", pid):
             return self.error("Participant", "Use an anonymous ID like P001 (no names).")
-        meta = ({"wrist": self.v_wrist.get(), "handedness": self.v_hand.get(), "age_band": self.v_age.get()} if new else
-                {k: self.parts[pid].get(k, "") for k in ("wrist", "handedness", "age_band")})
+        meta = ({"handedness": self.v_hand.get(), "age_band": self.v_age.get()} if new else
+                {k: self.parts[pid].get(k, "") for k in ("handedness", "age_band")})
+        meta["wrist"] = self.v_wrist.get()  # participants.csv keeps the registered wrist; the session records this one
         ticked = [g for g, v in self.g_vars.items() if v.get()]
         prompts = [g for g in ticked if g not in self.gp["rest_labels"]]  # FREE / DOT never ask for REST
         posture = self.v_posture.get()
@@ -309,6 +321,9 @@ class App:
             minutes = min(max(int(self.v_min.get()), 2), 15)
         except ValueError:
             return self.error("Free activity minutes", "Enter a whole number from 2 to 15.")
+        if not new and not self.quiet and not messagebox.askyesno(
+                "Participant", f"Record as {pid}, session_{next_session_no(self.a.root, pid):03d}?"):
+            return
         self.job = {"pid": pid, "meta": meta, "ticked": ticked, "prompts": prompts, "posture": posture,
                     "minutes": minutes, "live": self.v_live.get()}
         self.wrist = meta.get("wrist") or "left"
@@ -326,10 +341,11 @@ class App:
     def next_session(self):
         mode, over = self.queue.pop(0)
         j, k = self.job, self.k
+        self.minutes = over.get("minutes", j["minutes"])
         proto = load_studio(os.path.join(REPO, "protocols", PROTOS[mode]))
         rng = random.Random()
         plan = (reps_plan(proto, j["ticked"]) if mode == "REPS" else
-                free_plan(proto, j["posture"], j["prompts"], over.get("minutes", j["minutes"]), rng) if mode == "FREE" else
+                free_plan(proto, j["posture"], j["prompts"], self.minutes, rng) if mode == "FREE" else
                 dot_plan(proto, j["prompts"], rng, CANVAS))
         if k != 1:
             plan = [{**i, "duration_s": max(i["duration_s"] * k, MIN_S),
@@ -369,6 +385,9 @@ class App:
         self.retries += 1
         self.redone = b["block_id"]
         self.text(last=f"{self.disp(b['gesture'])} rep {b['rep']} will be redone")
+        if self.phase in ("demo", "count"):  # the next gesture's clip or countdown is on: show the redone rep's intro instead
+            self.force_intro = True
+            self.set_phase("wait")
 
     def finish(self, early):
         s, self.s = self.s, None  # detach first: ticks and clicks seen from here on find no session (no re-entry)
@@ -381,7 +400,8 @@ class App:
         self.prompt.place_forget()
         self.note("Saving…")
         self.win.update_idletasks()  # redraw only: no events (ticks, clicks) run while the session closes
-        report = s.close(ended_early=early, extra={"time_scale": self.k} if self.k != 1 else None)
+        report = s.close(ended_early=early, extra={**({"time_scale": self.k} if self.k != 1 else {}),
+                                                   **({"minutes": self.minutes} if self.mode == "FREE" else {})})
         print("SESSION", s.dir, json.dumps({k: v for k, v in report.items() if k != "blocks"}), flush=True)
         if not self.quiet:
             bad = [b for b in report["blocks"] if b["quality"] != "OK"]

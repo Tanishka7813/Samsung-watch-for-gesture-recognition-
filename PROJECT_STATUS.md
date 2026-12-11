@@ -198,7 +198,7 @@ The session ran end to end:
 - "Show my dot" is disabled for a participant without a calibration profile.
 - End early mid-DOT writes `ended_early` with the target log; a second test covers End early during the REPS countdown.
 
-**Unit and suite results:** `unittest tests.test_studio`: 19 tests (plan 7+2, GIF 2, live dot 3, session self-test 1, GUI 4). Full suite `OPENBLAS_NUM_THREADS=1 python -m unittest discover tests`: Ran 61 tests in 232.599s, OK.
+**Unit and suite results:** `unittest tests.test_studio`: 24 tests (plan 8+2, GIF 3, live dot 3, session self-test 1, GUI 7); with `tests.test_tools`: Ran 28 tests in 259 s, OK (after the final-review fixes). Full suite before those fixes: `OPENBLAS_NUM_THREADS=1 python -m unittest discover tests`: Ran 61 tests in 232.599s, OK.
 
 **Physical-watch check: pending.** Nothing in this entry was run on the Galaxy Watch. Still to do, with a participant on the physical watch:
 - one REPS session (4 main gestures x 3 reps), about 2 min of FREE, and a DOT session ended after 4 trials;

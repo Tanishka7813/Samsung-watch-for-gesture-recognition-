@@ -209,7 +209,7 @@ Only the **central instruction** changes with the workflow: **FORWARD** (red whi
 |---|---|---|
 | Gesture reps (`REPS`) | Same flow as the repetition protocol: name, clip, 3-2-1, GO (2.5 s), RESET (2 s); 15 reps per ticked gesture; REST has no RESET. A rep with under 80 % of the expected samples is redone | gesture name (`ACTIVE`), `RESET` |
 | Free activity (`FREE`) | Does an activity for 30-60 s at a time (sitting: typing, mouse, drinking, talking, scratching, check watch, phone; standing: talking, check watch, pointing, pockets; walking: walk, walk check watch, carry). About once a minute a red "DO <GESTURE> NOW" appears for 3 s | `FREE_<ACTIVITY>` (`FREE`), `PROMPTED_<GESTURE>` (`PROMPTED`) |
-| Dot following (`DOT`) | Moves the forearm so the cursor follows a dot on a 600 px canvas: 2 s hold, move in one of 8 directions at SLOW or FAST speed, return, 1.5 s hold. About a quarter of the trials ask for a gesture during the hold or the move | `DOT_<DIRECTION>_<SPEED>` (`DOT`), `DOT_HOLD_<GESTURE>` / `DOT_MOVE_<DIRECTION>_<GESTURE>` (prompted trials) |
+| Dot following (`DOT`) | Moves the forearm so the cursor follows a dot on a 600 px canvas: 2 s hold at the centre, move in one of 8 directions at SLOW or FAST speed, 1.5 s hold at the end, return to the centre. A quarter of the trials ask for a gesture: during the end hold (which then lasts 3.5 s) or early in a SLOW move | `DOT_<DIRECTION>_<SPEED>` (`DOT`), `DOT_HOLD` (`DOT_HOLD`), `DOT_RETURN` (`DOT_RETURN`), `DOT_HOLD_<GESTURE>` (`DOT_HOLD`) / `DOT_MOVE_<DIRECTION>_<GESTURE>` (`DOT`) for prompted trials |
 
 An optional "Show my dot" ring shows the participant's own calibrated cursor on the canvas. It needs a calibration profile for that participant; without one it stays disabled. If the live dot fails during a session, it is turned off and the error is saved as `live_dot_error`; the raw recording continues.
 
@@ -231,11 +231,14 @@ Single modes can still be picked. "End early" stops the queue.
 .\.venv\Scripts\python tools\make_demo_gif.py <video> <LABEL>
 ```
 
-This writes `demos/<LABEL>.gif` (320 px wide, 15 fps, at most 3 s, looping). The Studio shows `demos/<LABEL>.gif` if it exists; otherwise the drawn hand from `hand_demo.py` if there is one; otherwise the instruction text only. The clips used are saved as `demo_clips` in the session metadata.
+This writes `demos/<LABEL>.gif` (320 px wide, 25 fps, at most 3 s, looping). The Studio shows `demos/<LABEL>.gif` if it exists; otherwise the drawn hand from `hand_demo.py` if there is one; otherwise the instruction text only. The clips used are saved as `demo_clips` in the session metadata.
+
+The design spec said about 15 fps; the clips are made at 25 fps (`hand_demo.FPS`) because the Studio plays clip frames at that rate, so a 15 fps clip would run 1.7 times too fast.
 
 **Output.** The session layout is the same as for block sessions (`segments/`, `raw/`, manifest, `quality_report.json`, `session_metadata.json`), plus:
 - `raw/target.csv` (DOT only, about 60 rows per second): `laptop_ns,x,y,vx,vy,phase`, the dot's position and velocity in px, relative to the canvas centre (y < 0 is up, which is forearm FORWARD).
-- New metadata fields: `mode`, `posture`, `gestures_ticked`, `studio_version`, `live_dot_shown`, `live_dot_error`, `demo_clips`, and `time_scale` for time-compressed test runs.
+- New metadata fields: `mode`, `posture`, `gestures_ticked`, `studio_version`, `live_dot_shown`, `live_dot_error`, `demo_clips`, `minutes` (FREE), `plan` (the block plan used), and `time_scale` for time-compressed test runs.
+- Posture and mode are not in the segment files: join on participant + session with `session_metadata.json`. There `mode` and `posture` are top-level (and also under `metadata`); `gestures_ticked`, `studio_version` and the wrist used are under `metadata`.
 - Prompt events (`prompt`) in the session events, one per prompted FREE or DOT block.
 - `usable_reps_per_gesture` in `quality_report.json` for REPS sessions.
 

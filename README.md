@@ -69,7 +69,7 @@ docs/             SETUP.md, ARCHITECTURE.md, GESTURE_PROTOCOL.md
    .\.venv\Scripts\python tools\fake_watch.py
    .\.venv\Scripts\python tools\studio.py --watch 127.0.0.1
    ```
-   Sessions made this way are marked `simulated` and are excluded from the combined training file. Self-test (about 25 s, no window): `tools\studio.py --selftest`. Gesture clips: `tools\make_demo_gif.py <video> <LABEL>`. Details: [docs/GESTURE_PROTOCOL.md](docs/GESTURE_PROTOCOL.md#collection-studio-2026-12-11).
+   With a `127.x` watch IP and no `--root`, the Studio writes into a new temp folder (it prints the path), so practice sessions and test participants never reach `data\participants`. Sessions recorded from a `127.x` watch are marked `simulated` and are excluded from the combined training file. Self-test (about 25 s, no window): `tools\studio.py --selftest`. Gesture clips: `tools\make_demo_gif.py <video> <LABEL>`. Details: [docs/GESTURE_PROTOCOL.md](docs/GESTURE_PROTOCOL.md#collection-studio-2026-12-11).
 6. **Run the tests:**
    ```powershell
    .\.venv\Scripts\python -m unittest discover tests

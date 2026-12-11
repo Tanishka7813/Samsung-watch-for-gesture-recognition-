@@ -135,7 +135,11 @@ def dot_plan(proto, gestures, rng, canvas_px=600):
     dist = proto["travel_frac"] * canvas_px
     trials = [(d, s) for _ in range(proto["repeats"]) for d in proto["directions"] for s in proto["speeds"]]
     rng.shuffle(trials)
-    chosen = rng.sample(range(len(trials)), round(len(trials) * proto["gesture_share"])) if gestures else []
+    n_g = round(len(trials) * proto["gesture_share"]) if gestures else 0
+    slowest = min(proto["speeds"].values())
+    slow = [n for n, (_, s) in enumerate(trials) if proto["speeds"][s] == slowest]
+    moves = rng.sample(slow, min(n_g // 2, len(slow)))  # move-type only on slow moves: a FAST move ends before the gesture
+    holds = rng.sample([n for n in range(len(trials)) if n not in moves], n_g - len(moves))
     pool = gestures[:]
     rng.shuffle(pool)
     nxt = itertools.cycle(pool)
@@ -151,12 +155,12 @@ def dot_plan(proto, gestures, rng, canvas_px=600):
         h1 = _item("DOT_HOLD", "DOT_HOLD", "DOT_HOLD", proto["hold_end_s"], from_xy=end, to_xy=end, speed_px_s=0)
         ret = _item("DOT_RETURN", "DOT_RETURN", "DOT_RETURN", dist / proto["return_px_s"], from_xy=end, to_xy=O,
                     speed_px_s=proto["return_px_s"])
-        if n in chosen:
+        if n in holds:  # hold-type: gesture asked during the end hold, which gets 2 s more so the gesture fits
             g = next(nxt)
-            if chosen.index(n) % 2 == 0:  # hold-type: gesture asked during the end hold
-                h1.update(label="DOT_HOLD_" + g, gesture=g, prompt_at_s=0.2)
-            else:  # move-type: gesture asked during the move
-                mv.update(label=f"DOT_MOVE_{d}_{g}", gesture=g, prompt_at_s=dur / 4)
+            h1.update(label="DOT_HOLD_" + g, gesture=g, prompt_at_s=0.2, duration_s=proto["hold_end_s"] + 2.0)
+        elif n in moves:  # move-type: gesture asked early in the move
+            g = next(nxt)
+            mv.update(label=f"DOT_MOVE_{d}_{g}", gesture=g, prompt_at_s=min(0.3, dur / 4))
         plan += [h0, mv, h1, ret]
     return plan
 

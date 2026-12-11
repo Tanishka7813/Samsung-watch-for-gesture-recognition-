@@ -108,7 +108,7 @@ class StudioPlanTests(unittest.TestCase):
             h0, mv, h1, ret = plan[k:k + 4]
             self.assertEqual((h0["label"], h0["kind"], h0["duration_s"]), ("DOT_HOLD", "DOT_HOLD", 2.0))
             self.assertEqual((ret["label"], ret["kind"]), ("DOT_RETURN", "DOT_RETURN"))
-            self.assertEqual(h1["duration_s"], 1.5)
+            self.assertEqual(h1["duration_s"], 3.5 if "prompt_at_s" in h1 else 1.5)
             self.assertEqual(mv["kind"], "DOT")
             d = math.dist(mv["from_xy"], mv["to_xy"])
             self.assertAlmostEqual(mv["duration_s"], d / mv["speed_px_s"], places=6)
@@ -128,6 +128,21 @@ class StudioPlanTests(unittest.TestCase):
         right = next(i for i in plan if i["kind"] == "DOT" and "RIGHT" in i["label"] and "FORWARD" not in i["label"] and "BACKWARD" not in i["label"])
         self.assertLess(fwd["to_xy"][1], 0)
         self.assertGreater(right["to_xy"][0], 0)
+
+    def test_prompts_leave_time_for_the_gesture(self):
+        """Every prompted DOT / PROMPTED FREE block has >= 2.5 s after its prompt; move-type gestures only on SLOW moves."""
+        dot, free = sp.load_studio(P("studio_dot.json")), sp.load_studio(P("studio_free.json"))
+        for seed in range(50):
+            plan = sp.dot_plan(dot, ["DOUBLE_PINCH", "FLICK_UP"], random.Random(seed))
+            asked = [i for i in plan if "prompt_at_s" in i]
+            self.assertEqual(len(asked), round(len(plan) // 4 * dot["gesture_share"]), seed)
+            for i in asked:
+                self.assertGreaterEqual(i["duration_s"] - i["prompt_at_s"], 2.5, (seed, i))
+                if i["kind"] == "DOT":
+                    self.assertEqual(i["speed_px_s"], dot["speeds"]["SLOW"], (seed, i))
+            for i in sp.free_plan(free, "SITTING", ["FLICK_UP"], 5, random.Random(seed)):
+                if i["kind"] == "PROMPTED":
+                    self.assertGreaterEqual(i["duration_s"] - i["prompt_at_s"], 2.5, (seed, i))
 
     def test_target_state(self):
         proto = sp.load_studio(P("studio_dot.json"))
@@ -175,6 +190,20 @@ class DemoGifTests(unittest.TestCase):
                 self.assertGreaterEqual(g.n_frames, 10)
                 self.assertEqual(g.width, 320)
                 self.assertIn("loop", g.info)
+
+
+    def test_gif_frame_rate_matches_playback(self):
+        """The GUI shows frame int(t * hand_demo.FPS) and ignores GIF durations: the GIF must be made at that rate."""
+        import numpy as np
+        import imageio.v3 as iio
+        from PIL import Image
+        import hand_demo, make_demo_gif as m
+        with tempfile.TemporaryDirectory() as tmp:
+            src = os.path.join(tmp, "t.mp4")
+            iio.imwrite(src, [np.full((96, 128, 3), 8 * i, np.uint8) for i in range(30)], fps=30)  # 1 s, all frames differ
+            with Image.open(m.make_gif(src, "TEST_CLIP", out_dir=tmp)) as g:
+                self.assertLessEqual(abs(g.info["duration"] - round(1000 / hand_demo.FPS)), 10)
+                self.assertAlmostEqual(g.n_frames, hand_demo.FPS, delta=1)  # 1 s of video = FPS frames
 
 
 
@@ -290,7 +319,7 @@ class StudioGuiTests(unittest.TestCase):
             self.assertEqual(app.cb_live.instate(["!disabled"]), enabled, pid)
             self.assertEqual(app.v_live_note.get(), "" if enabled else "Calibrate this participant first", pid)
 
-    def _start(self, mode, until, *extra):
+    def _start(self, mode, until, *extra, setup=None):
         """Start a session against an in-process fake watch; pump the Tk loop until until(app) holds."""
         import socket, threading, time
         import fake_watch
@@ -303,13 +332,19 @@ class StudioGuiTests(unittest.TestCase):
         app.v_pid.set("P001")
         app.v_mode.set(mode)
         app.v_live.set(mode == "DOT")
+        if setup:
+            setup(app)
         app.start()
+        self._pump(app, until, mode)
+        return app, app.s
+
+    def _pump(self, app, until, what=""):
+        import time
         t0 = time.time()
         while not until(app):
-            self.assertLess(time.time() - t0, 30, f"{mode} never reached the wanted state")
+            self.assertLess(time.time() - t0, 30, f"{what} never reached the wanted state")
             self.win.update()
             time.sleep(0.005)
-        return app, app.s
 
     def _end_early_twice(self, app, s):
         """End early twice; while the session closes, also click End early again and let due ticks run."""
@@ -346,6 +381,46 @@ class StudioGuiTests(unittest.TestCase):
                          ("ended_early", "DOT", True, True))
         self.assertEqual([(b["kind"], b["completed"]) for b in blocks], [("DOT_HOLD", "1"), ("DOT", "0")])
         self.assertGreater(len(read("raw", "target.csv").splitlines()), 10)
+
+    def test_wrist_is_chosen_per_session(self):
+        with open(os.path.join(self.root, "participants.csv")) as f:
+            before = f.read()
+
+        def setup(app):
+            for pid, wrist in (("P002", "right"), ("P001", "left")):
+                app.v_pid.set(pid)
+                self.assertEqual(app.v_wrist.get(), wrist, pid)  # defaults to the registered wrist
+            self.assertTrue(app.cb_pid.winfo_manager() and app.nf.winfo_manager() == "")  # shown without "New…"
+            app.v_wrist.set("right")
+        app, s = self._start("DOT", lambda app: app.s.blocks, setup=setup)
+        self.assertEqual((s.meta["wrist"], app.wrist), ("right", "right"))
+        meta, _, _ = self._end_early_twice(app, s)
+        self.assertEqual(meta["metadata"]["wrist"], "right")
+        self.assertIn("plan", meta)
+        with open(os.path.join(self.root, "participants.csv")) as f:
+            self.assertEqual(f.read(), before)  # the registered wrist is unchanged
+
+    def test_free_saves_minutes_and_plan(self):
+        app, s = self._start("FREE", lambda app: app.s.blocks, setup=lambda app: app.v_min.set("3"))
+        meta, _, _ = self._end_early_twice(app, s)
+        self.assertEqual(meta["minutes"], 3)
+        self.assertAlmostEqual(sum(i["duration_s"] for i in meta["plan"]), 180, delta=0.01)
+        self.assertEqual([i["label"] for i in meta["plan"]], [i["label"] for i in s.plan])
+
+    def test_redo_rest_during_next_demo_replays_rest_intro(self):
+        """Redo while the next gesture's clip plays: the redone REST gets its own intro, not the other gesture's GO."""
+        from unittest import mock
+        import studio_gui
+        orig = studio_gui.reps_plan
+        with mock.patch.object(studio_gui, "reps_plan", lambda proto, g: orig({**proto, "reps": 2}, ["REST", "FLICK_UP"])):
+            app, s = self._start("REPS", lambda app: app.phase == "demo" and app.it["gesture"] == "FLICK_UP",
+                                 "--scale", "0.2")
+        self.assertTrue(app.b_redo.instate(["!disabled"]))
+        app.redo()
+        self.assertEqual((app.phase, s.next_item()["gesture"], s.next_item()["rep"]), ("wait", "REST", 2))
+        self._pump(app, lambda app: app.phase in ("demo", "active"), "redo")
+        self.assertEqual((app.phase, app.it["gesture"]), ("demo", "REST"))
+        self._end_early_twice(app, s)
 
     def test_end_early_during_reps_countdown(self):
         app, s = self._start("REPS", lambda app: app.phase == "count", "--scale", "0.2")

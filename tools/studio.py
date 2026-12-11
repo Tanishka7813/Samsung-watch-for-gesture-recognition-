@@ -63,7 +63,7 @@ class StudioSession(BlockSession):
         return super().close(ended_early, {"mode": self.mode, "posture": self.posture,
                                            "live_dot_shown": self._shown,
                                            "live_dot_error": self.live_dot_error,
-                                           "demo_clips": self.demo_clips, **(extra or {})})
+                                           "demo_clips": self.demo_clips, "plan": self.plan, **(extra or {})})
 
 
 # --- self-test (simulated watch, time-compressed) -------------------------------------------------------------
@@ -141,6 +141,7 @@ def selftest():
         meta = json.load(open(os.path.join(d, "metadata", "session_metadata.json")))
         assert meta["mode"] == s.mode and meta["posture"] == s.posture and meta["simulated"] is True  # 6
         assert meta["status"] == ("ended_early" if early else "complete"), meta["status"]  # 8
+        assert len(meta["plan"]) >= len(plan), "the plan used is saved"
         return man, tg
 
     root = tempfile.mkdtemp()
@@ -208,7 +209,8 @@ def parser():
     ap = argparse.ArgumentParser()
     ap.add_argument("--selftest", action="store_true")
     ap.add_argument("--watch", help="watch IP (default: broadcast discovery)")
-    ap.add_argument("--root", help="participants folder (default data/participants; with --autostart a new temp folder)")
+    ap.add_argument("--root", help="participants folder (default data/participants; with --autostart or a 127.x watch "
+                                   "a new temp folder)")
     ap.add_argument("--autostart", choices=MODES, help="dev: start one session of this mode, exit when it finishes")
     ap.add_argument("--posture", choices=POSTURES, default="SITTING", help="with --autostart")
     ap.add_argument("--pid", help="with --autostart (default: a new participant)")
@@ -226,10 +228,11 @@ if __name__ == "__main__":
     a = ap.parse_args()
     if a.autostart and not allowed(a.autostart, a.posture):
         ap.error(f"{a.autostart} is not allowed while {a.posture}")
-    if a.root is None:  # dev runs (--autostart) never write simulated sessions into data/participants
-        a.root = tempfile.mkdtemp(prefix="studio_") if a.autostart else os.path.join(REPO, "data", "participants")
-        if a.autostart:
-            print("autostart root:", a.root, flush=True)
+    if a.root is None:  # dev runs and practice with the simulated watch (127.x) never write into data/participants
+        sim = a.autostart or (a.watch or "").startswith("127.")
+        a.root = tempfile.mkdtemp(prefix="studio_") if sim else os.path.join(REPO, "data", "participants")
+        if sim:
+            print("simulated watch: sessions go to the temp folder", a.root, flush=True)
     if a.selftest:
         selftest()
     else:
