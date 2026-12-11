@@ -401,7 +401,8 @@ class StudioGuiTests(unittest.TestCase):
             self.assertEqual(f.read(), before)  # the registered wrist is unchanged
 
     def test_free_saves_minutes_and_plan(self):
-        app, s = self._start("FREE", lambda app: app.s.blocks, setup=lambda app: app.v_min.set("3"))
+        # wait for the first block to start, not end: a FREE activity lasts 30-60 s, past _pump's 30 s limit
+        app, s = self._start("FREE", lambda app: app.blk, setup=lambda app: app.v_min.set("3"))
         meta, _, _ = self._end_early_twice(app, s)
         self.assertEqual(meta["minutes"], 3)
         self.assertAlmostEqual(sum(i["duration_s"] for i in meta["plan"]), 180, delta=0.01)
