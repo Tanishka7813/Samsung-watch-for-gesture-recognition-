@@ -476,6 +476,99 @@ class Step4CalibrationTests(unittest.TestCase):
         for k in ("right_quality", "forward_quality"):
             self.assertEqual(set(p["axes"][k]["sign_votes"].values()), {"3/3"})
 
+    # ---- add-directions: an older RIGHT/FORWARD/SLOW/FAST session + a new LEFT/BACKWARD session -> a new profile
+
+    def _legacy(self, mount, **kw):
+        """An old-protocol session: neutral, RIGHT, FORWARD, SLOW, FAST only (like data/calibration/sessions/..._112557)."""
+        from control import calibration as cal
+        steps = [x for x in cal.CAL_STEPS if x[0] not in ("LEFT", "BACKWARD")]
+        return self._session(mount, steps=steps, **kw).samples
+
+    def _added(self, mount, **kw):
+        from control import calibration as cal
+        return self._session(mount, steps=cal.ADD_STEPS, **kw).samples
+
+    def test_add_directions_merges_into_a_new_profile(self):
+        import numpy as np
+        from control import calibration as cal
+        m = self._mount(0)
+        base = self._legacy(m)
+        dirs = {"RIGHT": (1, 0, 0), "LEFT": (-2, 0, 0), "FORWARD": (0, 1, 0), "BACKWARD": (0, -0.5, 0),
+                "SLOW": (1, 0, 0), "FAST": (1, 0, 0)}
+        added = self._added(m, seed=5, move=lambda n: dirs.get(n))
+        p = cal.merge_added(base, added, "P002", "P001", "P001_old")
+        self.assertEqual(p["participant"], "P002")
+        self.assertEqual(p["merged_from"]["base_session"], "P001_old")
+        self.assertLess(p["merged_from"]["gravity_angle_deg"], 2.0)
+        C = np.array(p["axes"]["C"])
+        self.assertLess(max(self._angles(C, self._R(m))), 3.0)                 # same frame as a full calibration
+        d = p["directions"]
+        self.assertEqual({n: x["cursor"] for n, x in d.items()}, {"RIGHT": "RIGHT", "LEFT": "LEFT", "FORWARD": "UP", "BACKWARD": "DOWN"})
+        self.assertEqual([d[n]["reps"] for n in ("RIGHT", "LEFT", "FORWARD", "BACKWARD")], [3, 3, 3, 3])
+        self.assertAlmostEqual(d["LEFT"]["peak_speed_offline"] / d["RIGHT"]["peak_speed_offline"], 2.0, delta=0.4)
+        self.assertIsNotNone(p["sensitivity"])                                 # SLOW / FAST came from the old session
+        import tempfile
+        cal.save_profile(p, tempfile.mkdtemp())                                # a valid, loadable version-2 profile
+
+    def test_add_directions_rejects_missing_repetitions_and_bad_input(self):
+        from control import calibration as cal
+        m = self._mount(0)
+        base = self._legacy(m)
+        for what, kw, msg in (
+                ("only 1 LEFT", dict(move=lambda n: None if n == "LEFT" else {"BACKWARD": (0, -1, 0)}.get(n)), "LEFT: only 0"),
+                ("no BACKWARD", dict(move=lambda n: {"LEFT": (-1, 0, 0)}.get(n)), "BACKWARD: only 0"),
+                ("stopped early", dict(stop_at=20.0), "BACKWARD")):
+            with self.assertRaises(cal.CalibrationError, msg=what) as cm:
+                cal.merge_added(base, self._added(m, seed=6, **kw), "P002", "P001")
+            self.assertIn(msg, str(cm.exception), what)
+        good = self._added(m, seed=7)
+        with self.assertRaises(cal.CalibrationError) as cm:                     # never replace the base profile
+            cal.merge_added(base, good, "P001", "P001")
+        self.assertIn("another ID", str(cm.exception))
+        with self.assertRaises(cal.CalibrationError) as cm:                     # base already has all four
+            cal.merge_added(self._session(m).samples, good, "P002", "P001")
+        self.assertIn("nothing to add", str(cm.exception))
+        with self.assertRaises(cal.CalibrationError) as cm:                     # base without RIGHT
+            cal.merge_added([x for x in base if x.step != "RIGHT"], good, "P002", "P001")
+        self.assertIn("RIGHT", str(cm.exception))
+
+    def test_add_directions_base_session_must_be_a_finished_calibration(self):
+        import json, tempfile
+        from control import calibration as cal
+        root = tempfile.mkdtemp()
+        old, cal.CAL_DIR = cal.CAL_DIR, root
+        try:
+            for name, info in (("verify", dict(mode="verify", start_t_ns=5, result={})),
+                               ("stopped", dict(mode="calibrate", start_t_ns=5, result="interrupted: stream lost")),
+                               ("unstarted", dict(mode="calibrate", start_t_ns=None, result="interrupted: window closed"))):
+                os.makedirs(os.path.join(root, "sessions", name))
+                json.dump(info, open(os.path.join(root, "sessions", name, "session.json"), "w"))
+                with self.assertRaises(cal.CalibrationError, msg=name):
+                    cal.load_base(name)
+            with self.assertRaises(cal.CalibrationError):
+                cal.load_base("missing")
+        finally:
+            cal.CAL_DIR = old
+
+    def test_add_directions_rejects_a_different_strap_position(self):
+        from control import calibration as cal
+        base = self._legacy(self._mount(0))
+        with self.assertRaises(cal.CalibrationError) as cm:                     # re-strapped 40° about the forearm
+            cal.merge_added(base, self._added(self._mount(40), seed=8), "P002", "P001")
+        txt = str(cm.exception)
+        self.assertIn("strap position differs", txt)
+        self.assertIn("° differently", txt)
+        # same gravity direction, but the strap turned 60° about gravity: gravity alone cannot see it, the merged
+        # LEFT / BACKWARD then disagree with RIGHT / FORWARD
+        from control.fusion import qmul
+        twisted = qmul(self._q((0, 0, 1), 60), self._mount(0))
+        with self.assertRaises(cal.CalibrationError) as cm:
+            cal.merge_added(base, self._added(twisted, seed=9), "P002", "P001")
+        self.assertNotIn("strap position differs", str(cm.exception))
+        self.assertTrue(any(w in str(cm.exception) for w in ("apart", "disagree", "clear line", "opposite")), str(cm.exception))
+        # the old session's profile and recordings are never touched by a failed merge
+        self.assertEqual(len(base), len(self._legacy(self._mount(0))))
+
     def test_restrap_needs_recalibration_and_direction_check(self):
         import numpy as np
         from control import calibration as cal

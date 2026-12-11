@@ -4,6 +4,9 @@
     .venv\\Scripts\\python -m control.calibration --participant P001 --watch 192.168.0.108
     .venv\\Scripts\\python -m control.calibration --participant P001 --verify        # check directions with the saved profile
     .venv\\Scripts\\python -m control.calibration --compare P001                     # current vs previous profile (axis angles)
+    .venv\\Scripts\\python -m control.calibration --add-directions P001_20261211_112557 --participant P002
+                                                                    # record only LEFT x3 + BACKWARD x3 (35 s) and merge them
+                                                                    # with that older RIGHT/FORWARD/SLOW/FAST session -> new profile P002
     .venv\\Scripts\\python -m control.calibration --replay-session data\\calibration\\sessions\\P001_...  # recompute, no save
     .venv\\Scripts\\python -m control.calibration --replay-run data\\control_runs\\run_...   # Step 0 run: neutral + axes only
 
@@ -61,6 +64,9 @@ CAL_STEPS = ([("PREP", 0, 2.5), ("NEUTRAL", 0, 5.0)]
              + [s for d in DIRS for r in range(3) for s in (("REST", r, 1.5), (d, r, 3.0))]
              + [s for r in range(3) for s in (("REST", r, 1.5), ("SLOW", r, 3.5))]
              + [s for r in range(3) for s in (("REST", r, 1.5), ("FAST", r, 2.0))])          # 87 s
+ADD_STEPS = ([("PREP", 0, 2.5), ("NEUTRAL", 0, 5.0)]
+             + [s for d in ("LEFT", "BACKWARD") for r in range(3) for s in (("REST", r, 1.5), (d, r, 3.0))])  # 35 s
+STRAP_MAX_DEG = 10.0                     # deg, resting gravity in the watch frame: added session vs base session
 VERIFY_STEPS = [("PREP", 0, 2.0)] + [s for d in DIRS for s in (("REST", 0, 1.5), (d, 0, 2.5))]
 
 # one processed frame: step label, repetition, seconds since start, Frame dt/gap, Step 2 STILL, raw acc/gyro,
@@ -366,6 +372,46 @@ def calibrate(samples, participant, speed=True):
             "sensitivity": sens}
 
 
+def load_base(name):
+    """(participant, samples) of a saved calibration session in data/calibration/sessions/<name> (read-only)."""
+    d = os.path.join(CAL_DIR, "sessions", name)
+    if not os.path.isfile(os.path.join(d, "session.json")):
+        raise CalibrationError(f"no calibration session {d}")
+    info = json.load(open(os.path.join(d, "session.json")))
+    res = info.get("result")
+    if info.get("mode") != "calibrate":
+        raise CalibrationError(f"{name} is a {info.get('mode')} session, need a calibration session")
+    if info.get("start_t_ns") is None or (isinstance(res, str) and res.startswith("interrupted")):
+        raise CalibrationError(f"{name} was interrupted ({res}) - its recording is incomplete")
+    return info["participant"], replay_session(d)[1]
+
+
+def merge_added(base, added, pid, base_pid=None, base_name=None):
+    """New profile for `pid` from an old session (`base`: neutral, RIGHT, FORWARD, SLOW, FAST) plus a new short session
+    (`added`, ADD_STEPS: hold-still, LEFT x3, BACKWARD x3). Both must have been recorded with the watch strapped the same
+    way: the resting gravity direction in the watch frame must agree within STRAP_MAX_DEG, and then the usual checks run on
+    the merged data (LEFT opposite RIGHT, one clear line per pair, repetitions agree), which catch a strap turned about
+    gravity, where gravity alone would not show it. Nothing is saved here."""
+    if pid == base_pid:
+        raise CalibrationError(f"new profile {pid} would replace the base session's own profile - use another ID")
+    if any(x.step in ("LEFT", "BACKWARD") for x in base):
+        raise CalibrationError("the base session already contains LEFT / BACKWARD - nothing to add")
+    for need in ("RIGHT", "FORWARD"):
+        if not any(x.step == need for x in base):
+            raise CalibrationError(f"the base session has no {need} movements")
+    ang = _ang(neutral(base)["g0"], neutral(added)["g0"])
+    if ang > STRAP_MAX_DEG:
+        raise CalibrationError(
+            f"strap position differs: at rest, gravity points {ang:.0f}° differently in the watch frame between the old "
+            f"session and the new one (max {STRAP_MAX_DEG:.0f}°). The watch has been moved or re-strapped, or the forearm "
+            "rests at another tilt, so LEFT / BACKWARD would not share RIGHT / FORWARD's coordinate frame. "
+            "Strap it as before and rest the forearm the same way, or record the full calibration instead.")
+    merged = list(base) + [x._replace(step="NEUTRAL_ADD") if x.step == "NEUTRAL" else x for x in added]
+    prof = calibrate(merged, pid)
+    prof["merged_from"] = {"base_session": base_name, "base_participant": base_pid, "gravity_angle_deg": ang}
+    return prof
+
+
 def directions(samples, C):
     """Per verification movement: heading of the first push in the body frame (deg from body-right) and its error."""
     out = []
@@ -505,6 +551,10 @@ def summary(prof):
              "outward peak (live estimate / offline) m/s   " + "   ".join(
                  f"{n} (cursor {d['cursor']}) {d['peak_speed']:.2f}/{d['peak_speed_offline']:.2f}"
                  for n, d in prof["directions"].items())]
+    if prof.get("merged_from"):
+        m = prof["merged_from"]
+        lines.append(f"merged: RIGHT / FORWARD / SLOW / FAST / neutral from session {m['base_session']} ({m['base_participant']}), "
+                     f"LEFT / BACKWARD new; resting gravity differs by {m['gravity_angle_deg']:.1f}°")
     if s:
         lines.append(f"speed P20 {s['p20']:.2f} m/s  P80 {s['p80']:.2f} m/s   (slow {[round(p, 2) for p in s['peaks_slow']]},"
                      f" fast {[round(p, 2) for p in s['peaks_fast']]})")
@@ -520,18 +570,21 @@ CUES = {"PREP": ("Get ready", "hand off the mouse - rest your forearm on the des
         "FAST": ("FAST", "move RIGHT and back, quickly but comfortably")}
 
 
-def gui(pid, ip, verify=False):
+def gui(pid, ip, verify=False, base=None):
     import tkinter as tk
     from control.stream import LiveSource
     prof = load_profile(pid) if verify else None
-    steps = VERIFY_STEPS if verify else CAL_STEPS
-    sess_dir = os.path.join(CAL_DIR, "sessions", f"{pid}_{time.strftime('%Y%m%d_%H%M%S')}" + ("_verify" if verify else ""))
+    base_pid, base_samples = load_base(base) if base else (None, None)  # fails before anything is recorded
+    if base and pid == base_pid:
+        raise CalibrationError(f"--participant {pid} is the base session's own profile; give a new ID (e.g. P002)")
+    steps = VERIFY_STEPS if verify else ADD_STEPS if base else CAL_STEPS
+    sess_dir = os.path.join(CAL_DIR, "sessions", f"{pid}_{time.strftime('%Y%m%d_%H%M%S')}" + ("_verify" if verify else "_add" if base else ""))
     os.makedirs(sess_dir)
     sess = Session(steps)
     src = LiveSource(sess.on_frame, watch_ip=ip, out_dir=sess_dir, path=os.path.join(sess_dir, "raw.csv"))
 
     win = tk.Tk()
-    win.title(f"Calibration - {pid}" + (" (direction check)" if verify else ""))
+    win.title(f"Calibration - {pid}" + (" (direction check)" if verify else " (add LEFT / BACKWARD)" if base else ""))
     win.geometry("720x440")
     v_big, v_small, v_stat = tk.StringVar(value="Waiting for watch…"), tk.StringVar(), tk.StringVar()
     v_res = tk.StringVar(value="The cursor is never moved here.")
@@ -540,7 +593,7 @@ def gui(pid, ip, verify=False):
     tk.Label(win, textvariable=v_stat, font=("Segoe UI", 9), fg="gray").pack(pady=6)
     lbl_still = tk.Label(win, text="", font=("Segoe UI", 14, "bold"))
     lbl_still.pack()
-    btn = tk.Button(win, text="Start" + (" direction check" if verify else " calibration (about 1 minute)"),
+    btn = tk.Button(win, text="Start" + (" direction check" if verify else " LEFT / BACKWARD (35 s)" if base else " calibration (about 1.5 minutes)"),
                     font=("Segoe UI", 13), command=lambda: src.connected() and sess.arm())
     btn.pack(pady=4)
     tk.Label(win, textvariable=v_res, font=("Consolas", 9), justify="left", wraplength=690).pack(padx=10, pady=8)
@@ -548,7 +601,7 @@ def gui(pid, ip, verify=False):
 
     def write_info(result):
         with open(os.path.join(sess_dir, "session.json"), "w") as fh:
-            json.dump({"participant": pid, "mode": "verify" if verify else "calibrate", "steps": steps,
+            json.dump({"participant": pid, "mode": "verify" if verify else "add" if base else "calibrate", "base": base, "steps": steps,
                        "start_t_ns": sess.t0, "step_starts": sess.starts, "watch_ip": src.rx.watch, "result": result}, fh, indent=2)
 
     def finish():
@@ -566,7 +619,7 @@ def gui(pid, ip, verify=False):
                                     for n, h, e, w in rows))
                 write_info({"directions": rows})
             else:
-                p = calibrate(sess.samples, pid)
+                p = merge_added(base_samples, sess.samples, pid, base_pid, base) if base else calibrate(sess.samples, pid)
                 path = save_profile(p)
                 v_big.set("Saved ✓")
                 v_res.set(f"{os.path.relpath(path, REPO)}\n" + summary(p))
@@ -625,6 +678,8 @@ def main():
     ap.add_argument("--watch", help="watch IP (default: last used)")
     ap.add_argument("--verify", action="store_true", help="direction check with the saved profile")
     ap.add_argument("--compare", metavar="PID", help="compare the current profile with the previous one")
+    ap.add_argument("--add-directions", metavar="SESSION", help="name of an older calibration session in data/calibration/sessions "
+                    "(RIGHT/FORWARD/SLOW/FAST/neutral): record only LEFT + BACKWARD and merge; --participant = the NEW profile ID")
     ap.add_argument("--replay-session", metavar="DIR")
     ap.add_argument("--replay-run", metavar="DIR")
     a = ap.parse_args()
@@ -636,7 +691,10 @@ def main():
                   "  ".join(f"{k} {v:.1f}°" for k, v in compare(old, cur).items()))
         elif a.replay_session:
             info, samples = replay_session(a.replay_session)
-            if info["mode"] == "verify":
+            if info["mode"] == "add":
+                base_pid, base = load_base(info["base"])
+                print(summary(merge_added(base, samples, info["participant"], base_pid, info["base"])))
+            elif info["mode"] == "verify":
                 prof = load_profile(info["participant"])
                 for row in directions(samples, prof["axes"]["C"]):
                     print(row)
@@ -647,7 +705,8 @@ def main():
         else:
             _check_pid(a.participant)
             ip_file = os.path.join(REPO, "data", "participants", "last_watch_ip.txt")
-            gui(a.participant, a.watch or (open(ip_file).read().strip() if os.path.exists(ip_file) else None), a.verify)
+            gui(a.participant, a.watch or (open(ip_file).read().strip() if os.path.exists(ip_file) else None), a.verify,
+                a.add_directions)
     except CalibrationError as e:
         print("CALIBRATION ERROR:", e)
         raise SystemExit(1)

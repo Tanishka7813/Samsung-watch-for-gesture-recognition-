@@ -382,6 +382,18 @@ Quality checks (the profile is not saved if any fails): λ₁/λ₂ ≥ 2, repet
 
 **Tests** (`Step4CalibrationTests`, a synthetic watch strapped on at a known angle): the mounting is recovered within 3° (also after a 40° re-strap); a re-strap is detected; LEFT twice as far and BACKWARD half as far as RIGHT are measured as such (offline peak within 20 %); every direction maps to the right cursor direction; invalid sessions (no movement, LEFT the same way as RIGHT, FORWARD along RIGHT, missing LEFT, vertical moves, hand moving during the hold-still, Wi-Fi gap, interruption, too few speed moves) are refused.
 
+**Add-directions mode (2026-12-11).** Reuses an older session that has neutral, RIGHT, FORWARD, SLOW and FAST, and records only LEFT × 3 and BACKWARD × 3 (35 s, with its own 5 s hold-still):
+
+    .venv\\Scripts\\python -m control.calibration --add-directions P001_20261211_112557 --participant P002
+
+- **New profile only.** The result is saved as the new ID (`--participant`, here P002). The base profile's ID is refused, the old session and its recordings are only read, and the new recording goes to its own folder `sessions/P002_..._add`. An existing profile of the new ID is moved to `history/`, never lost.
+- **Strap check 1, gravity.** At rest the accelerometer reads g in the watch frame. If ∠(g₀,old, g₀,new) > 10° the merge is refused: the watch was moved or re-strapped, or the forearm rests at another tilt.
+- **Strap check 2, the merged data itself.** Gravity cannot see a strap turned about the gravity direction, so the usual checks run on the merged set: LEFT must come out opposite to RIGHT and BACKWARD opposite to FORWARD, each pair must lie on one clear line (λ₁/λ₂ ≥ 2), repetitions must agree within 25°, and at least 2 of 3 repetitions of each direction must be valid.
+- **The base session must be a finished calibration** (not interrupted, not a direction check).
+- Provenance is stored in the profile (`merged_from`: base session, gravity angle).
+- **Tests:** a successful merge reproduces the true mounting within 3° with LEFT twice and BACKWARD half as fast as measured; missing repetitions (no LEFT, no BACKWARD, session stopped early); same ID as the base; base already complete; base without RIGHT; a strap re-fitted 40° about the forearm (gravity check); a strap turned 60° about gravity (merged-data check); unusable base sessions.
+- **Limit:** a forearm resting at a different tilt than before looks like a strap change to check 1 (it is refused, safely); the 10° limit is a judgement, to be tuned on real data.
+
 **Live check:** the two-direction version was run with the watch on 2026-12-11 (profile P001). The four-direction protocol has not been run with the watch yet.
 
 ## Step 4b – Forearm velocity estimate (2026-12-11)
