@@ -17,16 +17,18 @@ STUDIO_VERSION = "studio-1"
 
 class StudioSession(BlockSession):
     def __init__(self, root, pid, meta, mode, posture, plan, proto, watch_ip=None, port=DATA_PORT, ctrl_port=CTRL_PORT,
-                 live=None):
-        assert allowed(mode, posture), f"{mode} is not allowed while {posture}"
-        self.live_dot = live  # (BlockSession.live is its sample counter) set before the receiver thread starts
+                 live=None, gestures_ticked=None):
+        if not allowed(mode, posture):
+            raise AssertionError(f"{mode} is not allowed while {posture}")
+        self.live_dot, self.live_dot_error, self._shown = live, None, live is not None  # (BlockSession.live is its sample counter) set before the receiver thread starts
         self.demo_clips = []  # the GUI appends the demo clips it showed
         self.mode, self.posture = mode, posture
         try:
             git = subprocess.run(["git", "rev-parse", "--short", "HEAD"], capture_output=True, text=True, cwd=REPO).stdout.strip()
         except OSError:
             git = ""
-        ticked = list(dict.fromkeys(i["gesture"] for i in plan if i["kind"] == "ACTIVE" or "prompt_at_s" in i))
+        ticked = gestures_ticked if gestures_ticked is not None else list(
+            dict.fromkeys(i["gesture"] for i in plan if i["kind"] == "ACTIVE" or "prompt_at_s" in i))
         meta = {**meta, "mode": mode, "posture": posture, "gestures_ticked": ticked,
                 "studio_version": f"{git}+{STUDIO_VERSION}"}
         # BlockSession plans reps protocols itself; FREE/DOT protocols have no reps keys, so they go in as "timed" (no plan)
@@ -39,10 +41,16 @@ class StudioSession(BlockSession):
 
     def _on_sample(self, recv_ns, seq, sensor, t, laptop_ns, x, y, z):
         super()._on_sample(recv_ns, seq, sensor, t, laptop_ns, x, y, z)
-        if self.live_dot and laptop_ns:
-            self.live_dot.add(sensor, t, laptop_ns, x, y, z)
+        dot = self.live_dot
+        if dot and laptop_ns:
+            try:
+                dot.add(sensor, t, laptop_ns, x, y, z)
+            except Exception as e:  # an exception here would kill the receiver thread and stop the raw recording
+                self.live_dot, self.live_dot_error = None, repr(e)
 
     def log_target(self, laptop_ns, x, y, vx, vy, phase):
+        if self._target.closed:
+            return
         self._target.write(f"{laptop_ns},{x:.2f},{y:.2f},{vx:.2f},{vy:.2f},{phase}\n")
 
     def prompt(self, block):
@@ -51,7 +59,8 @@ class StudioSession(BlockSession):
     def close(self, ended_early=False, extra=None):
         self._target.close()
         return super().close(ended_early, {"mode": self.mode, "posture": self.posture,
-                                           "live_dot_shown": self.live_dot is not None,
+                                           "live_dot_shown": self._shown,
+                                           "live_dot_error": self.live_dot_error,
                                            "demo_clips": self.demo_clips, **(extra or {})})
 
 
@@ -67,7 +76,7 @@ def selftest():
         return [{**i, "duration_s": max(i["duration_s"] * K, MIN_S),
                  **({"prompt_at_s": i["prompt_at_s"] * K} if "prompt_at_s" in i else {})} for i in plan]
 
-    def run(root, mode, posture, plan, proto, pause_first_free=False, end_at=None):
+    def run(root, mode, posture, plan, proto, pause_first_free=False, end_at=None, live=None):
         wsock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
         wsock.bind(("127.0.0.1", 0))
         fx = {"pause": False}
@@ -75,7 +84,7 @@ def selftest():
         threading.Thread(target=fake_watch.run, daemon=True,
                          args=(stop, wsock, lambda q: False, lambda: fx["pause"], lambda q: False)).start()
         s = StudioSession(root, "P001", {"wrist": "left"}, mode, posture, plan, proto, watch_ip="127.0.0.1", port=0,
-                          ctrl_port=wsock.getsockname()[1])
+                          ctrl_port=wsock.getsockname()[1], live=live)
         t0 = time.time()
         while not s.watch_status()[0]:
             assert time.time() - t0 < 5, "fake watch never connected"
@@ -149,6 +158,33 @@ def selftest():
     s, rep, ff = run(root, "FREE", "STANDING", plan, free, pause_first_free=True)
     man, _ = check(s, plan, len(plan))
     assert man[ff]["quality"] != "OK" and float(man[ff]["max_gap_ms"]) > 150, man[ff]  # 7
+    s.log_target(now_ns(), 0, 0, 0, 0, "LATE")  # after close: a no-op, not an error
+    # a real LiveDot is fed during recording; one that raises must not stop the raw recording
+    sys.path.insert(0, REPO)
+    from control import calibration as cal
+    from tests.test_control import Step4CalibrationTests as T
+    import studio_live
+    cal_root = tempfile.mkdtemp()
+    cal.save_profile(cal.calibrate(T("test_restrap_needs_recalibration_and_direction_check")._session((1.0, 0.0, 0.0, 0.0)).samples,
+                                   "P001"), cal_root)
+    dot = studio_live.LiveDot.for_participant("P001", cal_root)
+    assert dot is not None
+    sl, _, _ = run(root, "FREE", "STANDING", plan, free, live=dot)
+    meta = json.load(open(os.path.join(sl.dir, "metadata", "session_metadata.json")))
+    assert meta["live_dot_shown"] is True and meta["live_dot_error"] is None and sl.live_dot is dot, meta
+
+    class Boom:
+        def add(self, *a):
+            raise RuntimeError("boom")
+    sb, repb, _ = run(root, "FREE", "STANDING", plan, free, live=Boom())
+    manb = list(csv.DictReader(open(os.path.join(sb.dir, "metadata", "segment_manifest.csv"))))
+    metab = json.load(open(os.path.join(sb.dir, "metadata", "session_metadata.json")))
+    assert [m["quality"] for m in manb] == ["OK"] * len(plan) and repb["blocks_missing"] == 0, manb
+    assert metab["status"] == "complete" and "boom" in metab["live_dot_error"] and sb.live_dot is None, metab
+    assert metab["live_dot_shown"] is True
+    s_t = StudioSession(root, "P003", {}, "REPS", "SITTING", [], gest, gestures_ticked=["FLICK_UP"], watch_ip="127.0.0.1", port=0)
+    assert s_t.meta["gestures_ticked"] == ["FLICK_UP"]
+    s_t.close()
     print("[SIMULATED] FREE:", len(plan), "blocks, paused block:", man[ff]["quality"], man[ff]["notes"])
 
     dot = load_studio(os.path.join(REPO, "protocols", "studio_dot.json"))
