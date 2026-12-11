@@ -16,12 +16,12 @@ Roadmap:
 | 1 | Live pipeline and safe cursor *(done)* |
 | 2 | Filtering and gravity removal *(done, live-checked, below)* |
 | 3 | Sensor fusion (orientation) *(done, live-checked, below)* |
-| 4 | Personal calibration |
-| 5 | Direction FSM |
-| 6 | Cursor mapping: acceleration, gyroscope, hybrid |
-| 7 | Fuzzy speed |
-| 8 | Adaptive control |
-| 9 | Integrated app and user study |
+| 4 | Personal calibration: neutral pose, four directions, speed, dead-zone thresholds *(built, below; four-direction version not yet live-tested)* |
+| 4b | Forearm velocity estimate, the movement signal *(built and checked on recordings, below)* |
+| 5 | Controller: dead zone → FSM (REST / MOVING / STOP) → fuzzy speed (Mamdani) → signed sigmoid → velocity integration, drift and safety limits |
+| 6 | Evaluation, incl. sigmoid-only vs fuzzy-only vs fuzzy + sigmoid |
+
+Chain decided 2026-12-11: watch acc + gyro → AHRS (Step 3) → gravity removal (Step 3) → low-pass (Step 2, applied before the AHRS so noise cannot tilt the orientation) → calibration (Step 4) → forearm velocity (4b) → dead zone → FSM → fuzzy → sigmoid → cursor velocity integration. No machine learning. Cursor UP = forearm FORWARD (away from the body), DOWN = BACKWARD (towards the body).
 
 ---
 
@@ -354,3 +354,63 @@ Watch worn, Control OFF throughout. Sequence: rest, slow wrist turn of about 45�
 | DOUBLE_TAP | visible tap-path spikes of 3–4 m/s² |
 
 **Verdict:** fusion removes gravity through wrist turns of up to ≈ 130°, where Step 2 left up to 18 m/s² of fake movement. Step 3 works with the real watch.
+
+---
+
+## Step 4 – Personal calibration (2026-12-11)
+
+`control/calibration.py`, about 1.5 minutes per participant. Moves nothing. Profiles: `data/calibration/P00x.json` (git-ignored; the previous one is kept in `history/`), raw sessions in `data/calibration/sessions/`.
+
+    .venv\Scripts\python -m control.calibration --participant P001            # calibrate / recalibrate
+    .venv\Scripts\python -m control.calibration --participant P001 --verify   # check the four directions
+    .venv\Scripts\python -m control.calibration --compare P001                # current vs previous profile
+
+**Session:** PREP → NEUTRAL 5 s → RIGHT, LEFT, FORWARD, BACKWARD × 3 (each 3 s, from rest, out and back) → SLOW × 3 → FAST × 3, a REST before each movement. A rest step waits until the hand has been STILL for 0.5 s.
+
+| Quantity | Equation | Unit |
+|---|---|---|
+| Neutral gravity, gyro bias | g₀ = (1/N) Σ aᵢ, b_ω = (1/N) Σ ωᵢ over the stillest 3 s | m/s², rad/s |
+| Noise | σ_a, σ_ω: standard deviation of the 15 Hz-filtered signals in that window | m/s², rad/s |
+| Dead-zone / movement thresholds | T_a = clip(k·‖σ_a‖, 0.15, 0.6), T_ω = clip(k·‖σ_ω‖, 0.05, 0.2), k = 4 | m/s², rad/s |
+| Movement axis per pair | e = first eigenvector of cov(a) over all RIGHT + LEFT (or FORWARD + BACKWARD) movements, a in the rest-pose watch frame | unit vector |
+| Sign | majority of sign(e · first push) per direction; LEFT / BACKWARD must come out opposite to RIGHT / FORWARD, else the session fails | ±1 |
+| Body frame | r = e_RL, f = unit(e_FB − (e_FB·r) r), u = r × f; C = [r; f; u] (watch → body) | rotation |
+| Per-direction intensity | median outward peak speed of the live estimate (4b) and of the offline de-drifted velocity | m/s |
+| Speed scale | P20 / P80 of the SLOW + FAST peak speeds | m/s |
+
+Quality checks (the profile is not saved if any fails): λ₁/λ₂ ≥ 2, repetitions within 25° of the axis, r–f angle 60–120°, u within 45° of gravity, at least 2 of 3 repetitions per direction, FAST clearly faster than SLOW. Profile version 2 (four directions); version 1 profiles must be recalibrated.
+
+**Tests** (`Step4CalibrationTests`, a synthetic watch strapped on at a known angle): the mounting is recovered within 3° (also after a 40° re-strap); a re-strap is detected; LEFT twice as far and BACKWARD half as far as RIGHT are measured as such (offline peak within 20 %); every direction maps to the right cursor direction; invalid sessions (no movement, LEFT the same way as RIGHT, FORWARD along RIGHT, missing LEFT, vertical moves, hand moving during the hold-still, Wi-Fi gap, interruption, too few speed moves) are refused.
+
+**Live check:** the two-direction version was run with the watch on 2026-12-11 (profile P001). The four-direction protocol has not been run with the watch yet.
+
+## Step 4b – Forearm velocity estimate (2026-12-11)
+
+`control/velocity.py`. This is the **physical forearm velocity** v (m/s, body frame), the movement signal the Step 5 controller will turn into a **cursor velocity** (px/s). These are different quantities; the conversion (dead zone, fuzzy, sigmoid) comes in Step 5. Position is never integrated.
+
+| | Equation | Why |
+|---|---|---|
+| Body-frame acceleration | a_b = C · R(q_rest)ᵀ · R(q) · lin | lin is gravity-free (Step 3); q_rest = orientation at the last STILL frame, as in calibration |
+| Integration | v ← e^(−Δt/τ) · v + a_b · Δt, Δt from watch timestamps | a constant error b gives at most b·τ instead of b·t |
+| Gyro-gated leak | τ = 2 s while ‖ω‖ ≥ 0.15 rad/s, τ = 0.1 s below | a moving forearm turns about elbow / shoulder; a quiet gyro means the hand has (nearly) stopped |
+| Zero-velocity update | v = 0 while STILL, after a gap, on non-finite input | every rest re-zeroes |
+| Plausibility | ‖v‖ ≤ 3 m/s | |
+
+**Check on the real calibration recordings** (`control/analysis/velocity_check.py`, 2 sessions, 23 movements; horizontal speed):
+
+| Variant | Max during hold-still (m/s) | Left over when the hand stops (median, m/s) | Outward push in the right direction | Outward peak (median, m/s) |
+|---|---|---|---|---|
+| plain integration | 0.62 | 2.14 | 16/23 | 1.70 |
+| rest reset only | 0.007 | 0.107 | 21/23 | 0.31 |
+| rest reset + fixed leak 1 s | 0.007 | 0.083 | 21/23 | 0.22 |
+| **rest reset + gyro-gated leak (chosen)** | **0.006** | **0.023** | **21/23** | **0.23** |
+
+The offline de-drifted peak of the same movements is 0.37 m/s (median), so the live estimate reads about 0.6× of it. Also tried and rejected: subtracting the acceleration residual seen at rest (it does not carry into the movement and halved the signal: 17/23 correct).
+
+**Tests** (`VelocityTests`): a 20 cm out-and-back reach gives its true peak (0.42 m/s) within 10 %, outward then return, nothing sideways; a 1° tilt error (0.17 m/s²) for 10 s stays below b·τ = 0.34 m/s (plain integration: 1.7 m/s); velocity decays within 0.3 s when the forearm stops turning; STILL, gaps and NaN give 0; the body frame is right through a 30° mounting and a 20° wrist turn.
+
+**Open points for Step 5:**
+- **Return stroke.** After an outward push the return is an equal and opposite velocity (RIGHT repetitions: 0.26–1.2× the outward peak), which would bring the cursor back. The FSM needs to handle it, e.g. by locking the direction of the first push for the rest of the movement.
+- **Live reading vs. offline.** The intensity scale for the fuzzy controller should come from the live estimate (`peak_speed` in the profile), not from the offline P20/P80.
+- **Translation without turning.** About 30 % of MOVING frames have ‖ω‖ < 0.15 rad/s, where the fast leak applies; a forearm sliding with almost no rotation would read low. To be watched in the live test.
+

@@ -9,7 +9,10 @@
 
 Session (cues in a small window, timed by the watch clock):
     NEUTRAL 5 s still     -> g0, gyro bias, noise sigma, thresholds T = k*sigma
-    RIGHT x3, FORWARD x3  -> PCA axis of movement acceleration -> r, f -> Gram-Schmidt -> up = r x f -> C (watch -> body)
+    RIGHT, LEFT, FORWARD, BACKWARD x3 -> PCA axis of movement acceleration per pair (RIGHT/LEFT, FORWARD/BACKWARD), its
+                          sign from the outward pushes (LEFT and BACKWARD must push the opposite way) -> r, f ->
+                          Gram-Schmidt -> up = r x f -> C (watch -> body); per direction the outward peak speed
+                          (cursor: RIGHT/LEFT = right/left, FORWARD = UP, BACKWARD = DOWN)
     SLOW x3, FAST x3      -> peak speed per movement -> P20, P80 (personal speed scale)
 Uses the Step 1-3 pipeline unchanged (LiveSource / replay_frames, Cleaner, Fusion). Profiles: data/calibration/P00x.json
 (git-ignored, older ones in history/), raw sessions in data/calibration/sessions/. Maths: docs/HYBRID_CONTROL.md, Step 4.
@@ -23,9 +26,10 @@ import numpy as np
 from control.clean import Cleaner, Biquad, G
 from control.fusion import Fusion, rotate
 from control.stream import REPO, replay_frames
+from control.velocity import Velocity
 
 CAL_DIR = os.path.join(REPO, "data", "calibration")
-VERSION = 1
+VERSION = 2  # 2: four directions (version 1 profiles must be recalibrated)
 PID_RE = re.compile(r"^P\d{3}$")
 
 K_SIGMA = 4.0                            # T = k*sigma (Step 0: ~4 sigma)
@@ -49,12 +53,14 @@ STILL_NEEDED_S = 0.5                     # a rest step ends only after the hand 
 WAIT_MAX_S = 5.0                         # ...or this long past its nominal time
 NEUTRAL_EXTRA_S = 10.0                   # hold-still runs on (max this long) until its last 3 s were STILL
 DIRS = {"RIGHT": 0.0, "FORWARD": 90.0, "LEFT": 180.0, "BACKWARD": -90.0}  # expected body heading, deg from body-right
+CURSOR = {"RIGHT": "RIGHT", "LEFT": "LEFT", "FORWARD": "UP", "BACKWARD": "DOWN"}  # confirmed by the person 2026-12-11
+AXIS = {"RIGHT": (0, 1), "LEFT": (0, -1), "FORWARD": (1, 1), "BACKWARD": (1, -1)}  # (body axis, sign): 0 right, 1 forward
 
 
 CAL_STEPS = ([("PREP", 0, 2.5), ("NEUTRAL", 0, 5.0)]
-             + [s for d in ("RIGHT", "FORWARD") for r in range(3) for s in (("REST", r, 1.5), (d, r, 3.0))]
+             + [s for d in DIRS for r in range(3) for s in (("REST", r, 1.5), (d, r, 3.0))]
              + [s for r in range(3) for s in (("REST", r, 1.5), ("SLOW", r, 3.5))]
-             + [s for r in range(3) for s in (("REST", r, 1.5), ("FAST", r, 2.0))])          # 60 s
+             + [s for r in range(3) for s in (("REST", r, 1.5), ("FAST", r, 2.0))])          # 87 s
 VERIFY_STEPS = [("PREP", 0, 2.0)] + [s for d in DIRS for s in (("REST", 0, 1.5), (d, 0, 2.5))]
 
 # one processed frame: step label, repetition, seconds since start, Frame dt/gap, Step 2 STILL, raw acc/gyro,
@@ -231,33 +237,62 @@ def _pca(a):
     return e[:, -1], float(w[-1] / max(w[-2], 1e-12))
 
 
-def axis(samples, name):
-    """Unit direction of `name` in the rest-pose watch frame + quality info."""
-    moves, notes, voters = [], [], []
-    for r, (q0, xs) in sorted(_reps(samples, name).items()):
-        m, why = _movement(xs, q0)
-        if why:
-            notes.append(f"{name} {r + 1}: {why}")
-        if m is not None:
-            moves.append(m)
-            voters.append(why is None)
-    if len(moves) < MIN_REPS:
-        raise CalibrationError(f"{name}: only {len(moves)} usable repetition(s), need {MIN_REPS}"
-                               + (f" ({'; '.join(notes)})" if notes else ""))
+def axis(samples, pos, neg=None):
+    """Unit direction of `pos` (opposite of `neg`) in the rest-pose watch frame + quality info.
+    neg=None: `pos` alone (older recordings without LEFT / BACKWARD)."""
+    moves, notes, voters, names = [], [], [], []
+    pair = (pos, neg) if neg else (pos,)
+    for name in pair:
+        for r, (q0, xs) in sorted(_reps(samples, name).items()):
+            m, why = _movement(xs, q0)
+            if why:
+                notes.append(f"{name} {r + 1}: {why}")
+            if m is not None:
+                moves.append(m)
+                voters.append(why is None)
+                names.append(name)
+    for name in pair:
+        if names.count(name) < MIN_REPS:
+            raise CalibrationError(f"{name}: only {names.count(name)} usable repetition(s), need {MIN_REPS}"
+                                   + (f" ({'; '.join(notes)})" if notes else ""))
     e, lin = _pca(np.vstack([a for a, _ in moves]))
-    votes = [np.sign(e @ _first_push(a, dt)) for (a, dt), ok in zip(moves, voters) if ok or not any(voters)]
-    if sum(votes) == 0:
-        raise CalibrationError(f"{name}: repetitions started in opposite directions - start each move outward, from rest")
-    sign = np.sign(sum(votes))
-    e = e * sign
+    use = [ok or not any(v for v, n in zip(voters, names) if n == nm) for ok, nm in zip(voters, names)]
+    push = {nm: [float(np.sign(e @ _first_push(a, dt))) for (a, dt), n, u in zip(moves, names, use) if n == nm and u]
+            for nm in pair}
+    major = {nm: np.sign(sum(v)) for nm, v in push.items()}
+    for nm in pair:
+        if major[nm] == 0:
+            raise CalibrationError(f"{nm}: repetitions started in opposite directions - start each move outward, from rest")
+    if neg and major[pos] == major[neg]:
+        raise CalibrationError(f"{neg} moved the same way as {pos} - move {neg.lower()} (the opposite way), from rest")
+    e = e * major[pos]
     spread = max(_ang(e, (lambda v: v * np.sign(v @ e))(_pca(a)[0])) for a, _ in moves)
-    info = {"linearity": lin, "reps_used": len(moves), "sign_votes": f"{sum(v == sign for v in votes)}/{len(votes)}",
-            "rep_spread_deg": spread, "notes": notes}
+    info = {"linearity": lin, "reps_used": len(moves), "notes": notes, "rep_spread_deg": spread,
+            "sign_votes": {nm: f"{sum(v == major[nm] for v in push[nm])}/{len(push[nm])}" for nm in pair}}
     if lin < LINEARITY_MIN:
-        raise CalibrationError(f"{name}: movement not along one clear line (λ1/λ2 = {lin:.1f}, need {LINEARITY_MIN})")
+        raise CalibrationError(f"{'/'.join(pair)}: movement not along one clear line (λ1/λ2 = {lin:.1f}, need {LINEARITY_MIN})")
     if spread > REP_SPREAD_MAX:
-        raise CalibrationError(f"{name}: repetitions disagree by {spread:.0f}° (max {REP_SPREAD_MAX:.0f}°)")
+        raise CalibrationError(f"{'/'.join(pair)}: repetitions disagree by {spread:.0f}° (max {REP_SPREAD_MAX:.0f}°)")
     return e, info
+
+
+def intensity(samples, C):
+    """Per direction: median outward peak speed (m/s) of the live velocity estimate (control/velocity.py, the signal the
+    controller will use) and of the offline de-drifted velocity, over its repetitions."""
+    est = Velocity(C)
+    v = np.array([est.update(x.dt, x.gap, x.still, x.lin, x.q, x.gyro) for x in samples])
+    out = {}
+    for name, (k, sgn) in AXIS.items():
+        live, off = [], []
+        for r, (q0, xs) in sorted(_reps(samples, name).items()):
+            idx = [i for i, x in enumerate(samples) if x.step == name and x.rep == r]
+            live.append(float(max(0.0, (sgn * v[idx, k]).max())))
+            m, _ = _movement(xs, q0)
+            if m is not None:
+                off.append(_peak_speed(*m))
+        out[name] = {"cursor": CURSOR[name], "peak_speed": float(np.median(live)) if live else 0.0,
+                     "peak_speed_offline": float(np.median(off)) if off else 0.0, "reps": len(off)}
+    return out
 
 
 def body_frame(r, f):
@@ -296,9 +331,9 @@ def calibrate(samples, participant, speed=True):
     """Profile dict from a session's samples, or CalibrationError listing every problem found."""
     errors, out = [], {}
     n = neutral(samples)  # nothing else is meaningful if the rest pose failed
-    for name in ("RIGHT", "FORWARD"):
+    for name, neg in (("RIGHT", "LEFT"), ("FORWARD", "BACKWARD")):
         try:
-            out[name] = axis(samples, name)
+            out[name] = axis(samples, name, neg)
         except CalibrationError as e:
             errors.append(str(e))
     if not errors:
@@ -327,6 +362,7 @@ def calibrate(samples, participant, speed=True):
                      "right_raw": r.tolist(), "forward_raw": f.tolist(), "angle_rf_raw_deg": rf,
                      "up_vs_gravity_deg": up_g, "det": det, "orthonormal_error": ortho,
                      "right_quality": ri, "forward_quality": fi},
+            "directions": intensity(samples, C),
             "sensitivity": sens}
 
 
@@ -394,6 +430,8 @@ def _validate(prof):
         if not (n["acc_move"] > 0 and n["gyro_move"] > 0 and len(n["g0"]) == 3 and len(n["gyro_bias"]) == 3):
             raise CalibrationError("profile thresholds / gravity invalid")
         s = prof["sensitivity"]
+        if set(prof["directions"]) != set(DIRS):
+            raise CalibrationError("profile directions incomplete")
         if s is not None and not 0 < s["p20"] < s["p80"]:
             raise CalibrationError("profile speed scale invalid (need 0 < P20 < P80)")
     except (KeyError, TypeError, ValueError) as e:
@@ -435,14 +473,14 @@ def replay_session(d):
 
 
 def label_run(d):
-    """Samples of a Step 0 recording (control/record.py): stillest 5 s of REST as NEUTRAL, RIGHT / FORWARD spans in thirds."""
+    """Samples of a Step 0 recording (control/record.py): stillest 5 s of REST as NEUTRAL, direction spans in thirds."""
     spans = [(r["label"], int(r["start_laptop_ns"]), int(r["end_laptop_ns"])) for r in csv.DictReader(open(os.path.join(d, "events.csv")))]
     c, u, out = Cleaner(), Fusion(), []
     for f in replay_frames(os.path.join(d, "raw.csv")):
         cl = c.update(f)
         fu = u.update(f, cl)
         n, a, b = next((sp for sp in spans if sp[1] <= f.laptop_ns < sp[2]), ("REST", 0, 1))
-        lab = {"REST": "NEUTRAL"}.get(n, n) if n in ("REST", "RIGHT", "FORWARD") else "OTHER"
+        lab = {"REST": "NEUTRAL"}.get(n, n) if n == "REST" or n in DIRS else "OTHER"
         rep = min(2, int(3 * (f.laptop_ns - a) / (b - a)))  # repetitions ran into each other: 3 equal thirds
         out.append(Sample(lab, rep, f.t_ns / 1e9, f.dt, f.gap, cl.still, f.acc, f.gyro, fu.lin, u.q))
     # the 15 s REST spans were not fully still (Step 0), so as there the stillest 5 s of the first one is the neutral pose
@@ -463,7 +501,10 @@ def summary(prof):
              f"right {f3(a['right'])}   forward {f3(a['forward'])}   up {f3(a['up'])}",
              f"raw right–forward {a['angle_rf_raw_deg']:.0f}°   up vs gravity {a['up_vs_gravity_deg']:.0f}°   det {a['det']:.6f}",
              f"linearity R {a['right_quality']['linearity']:.1f} F {a['forward_quality']['linearity']:.1f}   "
-             f"rep spread R {a['right_quality']['rep_spread_deg']:.0f}° F {a['forward_quality']['rep_spread_deg']:.0f}°"]
+             f"rep spread R {a['right_quality']['rep_spread_deg']:.0f}° F {a['forward_quality']['rep_spread_deg']:.0f}°",
+             "outward peak (live estimate / offline) m/s   " + "   ".join(
+                 f"{n} (cursor {d['cursor']}) {d['peak_speed']:.2f}/{d['peak_speed_offline']:.2f}"
+                 for n, d in prof["directions"].items())]
     if s:
         lines.append(f"speed P20 {s['p20']:.2f} m/s  P80 {s['p80']:.2f} m/s   (slow {[round(p, 2) for p in s['peaks_slow']]},"
                      f" fast {[round(p, 2) for p in s['peaks_fast']]})")
@@ -551,7 +592,7 @@ def gui(pid, ip, verify=False):
         elif s:
             i, name, rep, into = s
             left = max(0.0, steps[i][2] - into)
-            big, small = CUES.get(name, (f"{name}  {rep + 1}/3" if not verify else name,
+            big, small = CUES.get(name, (f"{name} (cursor {CURSOR[name]})  {rep + 1}/3" if not verify else name,
                                          f"one smooth move {name.lower()} (about 20 cm) and back"))
             if name in ("SLOW", "FAST"):
                 big = f"{big}  {rep + 1}/3"

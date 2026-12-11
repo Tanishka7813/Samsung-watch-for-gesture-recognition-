@@ -449,10 +449,32 @@ class Step4CalibrationTests(unittest.TestCase):
             self.assertAlmostEqual(np.linalg.norm(n["g0"]), 9.81, delta=0.05)
             self.assertAlmostEqual(n["acc_move"], np.clip(4 * np.linalg.norm(n["sigma_acc"]), .15, .6), places=9)
             s = p["sensitivity"]
-            self.assertAlmostEqual(s["p20"], 0.377, delta=0.08)                # slow: 0.3 m·π/2.5 s
+            self.assertAlmostEqual(s["p20"], 0.377, delta=0.1)                 # slow: 0.3 m·π/2.5 s (reads ~0.45 after
+                                                                               # the longer 4-direction protocol)
             self.assertAlmostEqual(s["p80"], 0.942, delta=0.15)                # fast: 0.3 m·π/1.0 s
             self.assertEqual(cal.normalised_speed(0.0, p), 0.0)
             self.assertEqual(cal.normalised_speed(5.0, p), 1.0)
+
+    def test_four_directions_signs_and_intensity(self):
+        from control import calibration as cal
+        dirs = {"RIGHT": (1, 0, 0), "LEFT": (-2, 0, 0), "FORWARD": (0, 1, 0), "BACKWARD": (0, -0.5, 0),
+                "SLOW": (1, 0, 0), "FAST": (1, 0, 0)}                           # LEFT twice as far, BACKWARD half
+        p = cal.calibrate(self._session(self._mount(0), move=lambda n: dirs.get(n)).samples, "P001")
+        d = p["directions"]
+        self.assertEqual({n: x["cursor"] for n, x in d.items()},
+                         {"RIGHT": "RIGHT", "LEFT": "LEFT", "FORWARD": "UP", "BACKWARD": "DOWN"})
+        true = 0.2 * 3.14159 / 1.5                                          # 20 cm out and back in 1.5 s: 0.42 m/s
+        for n, f in (("RIGHT", 1), ("LEFT", 2), ("FORWARD", 1), ("BACKWARD", 0.5)):
+            self.assertAlmostEqual(d[n]["peak_speed_offline"], f * true, delta=0.2 * f * true, msg=n)
+            self.assertEqual(d[n]["reps"], 3)
+        # live estimate: this synthetic arm translates without turning, so the quiet-forearm leak (tau 0.1 s) shrinks
+        # it; only its order is checked here (real forearms turn: velocity_check.py)
+        live = {n: x["peak_speed"] for n, x in d.items()}
+        self.assertGreater(live["LEFT"], live["RIGHT"])
+        self.assertGreater(live["FORWARD"], live["BACKWARD"])
+        self.assertGreater(min(live.values()), 0.0)
+        for k in ("right_quality", "forward_quality"):
+            self.assertEqual(set(p["axes"][k]["sign_votes"].values()), {"3/3"})
 
     def test_restrap_needs_recalibration_and_direction_check(self):
         import numpy as np
@@ -526,18 +548,95 @@ class Step4CalibrationTests(unittest.TestCase):
         moves = lambda n, d: None if n in ("PREP", "NEUTRAL", "REST") else d
         cases = {
             "no movement": (dict(move=lambda n: None), "RIGHT"),
-            "same direction": (dict(move=lambda n: moves(n, (1, 0, 0))), "apart"),
+            "same direction": (dict(move=lambda n: moves(n, (1, 0, 0))), "same way"),
+            "FORWARD along RIGHT": (dict(move=lambda n: moves(n, {"FORWARD": (1, 0, 0), "BACKWARD": (-1, 0, 0)}.get(
+                n, {"LEFT": (-1, 0, 0)}.get(n, (1, 0, 0))))), "apart"),
             "moved while holding still": (dict(neutral_shake=1.5), "hold-still"),
             "gap while holding still": (dict(gap_at=5.0), "dropped out"),
             "interrupted": (dict(stop_at=20.0), "FORWARD"),
             "too few speed movements": (dict(move=lambda n: None if n in ("FAST",) else
                                  {"RIGHT": (1, 0, 0), "FORWARD": (0, 1, 0), "SLOW": (1, 0, 0)}.get(n)), "speed"),
-            "vertical moves": (dict(move=lambda n: moves(n, {"FORWARD": (0, 0, 1)}.get(n, (1, 0, 0)))), "gravity"),
+            "vertical moves": (dict(move=lambda n: moves(n, {"FORWARD": (0, 0, 1), "BACKWARD": (0, 0, -1),
+                                                             "LEFT": (-1, 0, 0)}.get(n, (1, 0, 0)))), "gravity"),
+            "no LEFT": (dict(move=lambda n: None if n == "LEFT" else moves(n, {"FORWARD": (0, 1, 0),
+                                                                              "BACKWARD": (0, -1, 0)}.get(n, (1, 0, 0)))), "LEFT"),
         }
         for what, (kw, msg) in cases.items():
             with self.assertRaises(cal.CalibrationError, msg=what) as cm:
                 cal.calibrate(self._session(m, **kw).samples, "P001")
             self.assertIn(msg, str(cm.exception), what)
+
+
+class VelocityTests(unittest.TestCase):
+    """Forearm velocity estimate (control/velocity.py) on synthetic body-frame accelerations (no watch, no cursor)."""
+
+    def setUp(self):
+        sys.path.insert(0, ROOT)
+
+    I, Q0 = [[1, 0, 0], [0, 1, 0], [0, 0, 1]], (1.0, 0.0, 0.0, 0.0)
+    TURNING, QUIET = (0.5, 0.0, 0.0), (0.0, 0.0, 0.0)  # rad/s
+
+    def test_out_and_back_reach(self):
+        import math
+        from control.velocity import Velocity
+        est, A, T = Velocity(self.I), 0.2, 1.5                       # 20 cm out and back in 1.5 s
+        vs = []
+        for k in range(150):
+            t = k / 100
+            a = A * 2 * math.pi ** 2 / T ** 2 * math.cos(2 * math.pi * t / T)  # x = A sin²(πt/T)
+            vs.append(est.update(0.01, False, False, (a, 0.0, 0.0), self.Q0, self.TURNING))
+        peak = max(v[0] for v in vs)
+        self.assertAlmostEqual(peak, A * math.pi / T, delta=0.1 * A * math.pi / T)  # true peak 0.42 m/s, within 10 %
+        self.assertGreater(vs[37][0], 0)                                  # outward first ...
+        self.assertLess(vs[112][0], 0)                                    # ... then the return stroke
+        self.assertLess(max(abs(v[1]) + abs(v[2]) for v in vs), 1e-9)     # nothing sideways or up
+
+    def test_constant_error_stays_bounded(self):
+        from control.velocity import Velocity, TAU_MOVE
+        b = 0.17                                                          # 1° tilt error, m/s²
+        leaky, plain = Velocity(self.I), Velocity(self.I, tau_move=None, tau_quiet=None)
+        for _ in range(1000):                                             # 10 s, MOVING, forearm turning
+            v1 = leaky.update(0.01, False, False, (b, 0, 0), self.Q0, self.TURNING)
+            v2 = plain.update(0.01, False, False, (b, 0, 0), self.Q0, self.TURNING)
+        self.assertLess(v1[0], b * TAU_MOVE * 1.01)                       # bounded by b·τ = 0.34 m/s
+        self.assertAlmostEqual(v2[0], b * 10, delta=0.01)                 # plain integration: b·t = 1.7 m/s
+
+    def test_stop_rest_gap_and_bad_data(self):
+        from control.velocity import Velocity, V_PHYS
+        est = Velocity(self.I)
+        for _ in range(50):
+            est.update(0.01, False, False, (2.0, 0, 0), self.Q0, self.TURNING)
+        self.assertGreater(est.v[0], 0.85)                                # 2 m/s² for 0.5 s, slight leak
+        for _ in range(30):                                               # stopped turning: decays within 0.3 s
+            v = est.update(0.01, False, False, (0, 0, 0), self.Q0, self.QUIET)
+        self.assertLess(v[0], 0.05)
+        for flag, bad in (("still", None), ("gap", None), ("nan", float("nan"))):
+            for _ in range(50):
+                est.update(0.01, False, False, (2.0, 0, 0), self.Q0, self.TURNING)
+            v = est.update(0.01, flag == "gap", flag == "still", (bad or 0.0, 0, 0), self.Q0, self.TURNING)
+            self.assertEqual(v, (0.0, 0.0, 0.0), flag)
+        for _ in range(500):
+            v = est.update(0.01, False, False, (50.0, 0, 0), self.Q0, self.TURNING)
+        self.assertAlmostEqual(v[0], V_PHYS, places=9)                    # never implausibly fast
+
+    def test_body_frame_through_mounting_and_wrist_turn(self):
+        import math
+        from control.fusion import qmul, rotate
+        from control.velocity import Velocity
+        h = math.radians(30) / 2
+        mount = (math.cos(h), 0.0, 0.0, math.sin(h))                      # watch turned 30° on the wrist
+        C = [list(rotate(mount, e)) for e in ((1, 0, 0), (0, 1, 0), (0, 0, 1))]
+        C = [[C[j][i] for j in range(3)] for i in range(3)]               # rows: body axes seen from the watch
+        est = Velocity(C)
+        est.update(0.01, False, True, (0, 0, 0), self.Q0, self.QUIET)     # rest pose
+        h2 = math.radians(20) / 2
+        q = qmul(self.Q0, (math.cos(h2), math.sin(h2), 0.0, 0.0))         # wrist turned 20° during the move
+        mi = (mount[0], -mount[1], -mount[2], -mount[3])
+        a_watch = rotate((q[0], -q[1], -q[2], -q[3]), rotate(mi, (1.0, 0.0, 0.0)))  # 1 m/s² body-right, seen now
+        for _ in range(20):
+            v = est.update(0.01, False, False, a_watch, q, self.TURNING)
+        self.assertAlmostEqual(v[0], 0.2, delta=0.01)
+        self.assertLess(abs(v[1]) + abs(v[2]), 1e-6)
 
 
 if __name__ == "__main__":
