@@ -185,3 +185,60 @@ Only the **central instruction** changes with the workflow: **FORWARD** (red whi
 
 ![Timed mode during FORWARD (simulated watch)](img/timed_dashboard_forward.png)
 ![Timed mode during RELAX (simulated watch)](img/timed_dashboard_relax.png)
+
+## Collection Studio (2026-12-11)
+
+`tools/studio.py` is the data collection app for many participants. It is a separate tool; `block_session.py` and its protocols are unchanged. The protocol files are `protocols/studio_gestures.json`, `studio_free.json` and `studio_dot.json`.
+
+**Labels.** All labels are UPPER_CASE.
+
+| Label | Definition shown to participants | Group |
+|---|---|---|
+| `DOUBLE_PINCH` | Thumb tip taps the index fingertip twice, quickly | main |
+| `FLICK_UP` | Quick upward flick of the hand at the wrist, then back; the forearm stays still | main |
+| `FLICK_DOWN` | Same, downward | main |
+| `DOUBLE_ROTATION` | Outward twist of the forearm so the palm turns up, then back, done twice, quickly | main |
+| `REST` | Hand relaxed and still | main |
+| `SINGLE_PINCH`, `FIST_CLENCH`, `FLICK_LEFT`, `FLICK_RIGHT`, `DOUBLE_TAP` | defined in `studio_gestures.json` | spare (unticked by default) |
+
+`DOUBLE_PINCH` and `DOUBLE_TAP` are separate classes. Old `DOUBLE_TAP` data keeps its label; training may merge the two later only if they look alike.
+
+**Modes.**
+
+| Mode | What the participant does | Segment labels (`kind`) |
+|---|---|---|
+| Gesture reps (`REPS`) | Same flow as the repetition protocol: name, clip, 3-2-1, GO (2.5 s), RESET (2 s); 15 reps per ticked gesture; REST has no RESET. A rep with under 80 % of the expected samples is redone | gesture name (`ACTIVE`), `RESET` |
+| Free activity (`FREE`) | Does an activity for 30-60 s at a time (sitting: typing, mouse, drinking, talking, scratching, check watch, phone; standing: talking, check watch, pointing, pockets; walking: walk, walk check watch, carry). About once a minute a red "DO <GESTURE> NOW" appears for 3 s | `FREE_<ACTIVITY>` (`FREE`), `PROMPTED_<GESTURE>` (`PROMPTED`) |
+| Dot following (`DOT`) | Moves the forearm so the cursor follows a dot on a 600 px canvas: 2 s hold, move in one of 8 directions at SLOW or FAST speed, return, 1.5 s hold. About a quarter of the trials ask for a gesture during the hold or the move | `DOT_<DIRECTION>_<SPEED>` (`DOT`), `DOT_HOLD_<GESTURE>` / `DOT_MOVE_<DIRECTION>_<GESTURE>` (prompted trials) |
+
+An optional "Show my dot" ring shows the participant's own calibrated cursor on the canvas. It needs a calibration profile for that participant; without one it stays disabled. If the live dot fails during a session, it is turned off and the error is saved as `live_dot_error`; the raw recording continues.
+
+**Postures.** SITTING, STANDING or WALKING, stored in the metadata. WALKING allows FREE only (the REPS and DOT buttons are greyed out). Before a walking session the gesture clips are shown once.
+
+**Standard session (about 30 minutes).** A checkbox runs the modes back to back as separate sessions.
+
+| Posture | Sessions |
+|---|---|
+| SITTING | REPS, FREE (5 min), DOT |
+| STANDING | REPS, FREE (5 min) |
+| WALKING | FREE (3 min) |
+
+Single modes can still be picked. "End early" stops the queue.
+
+**Clip workflow.** Film each gesture with a phone, then:
+
+```powershell
+.\.venv\Scripts\python tools\make_demo_gif.py <video> <LABEL>
+```
+
+This writes `demos/<LABEL>.gif` (320 px wide, 15 fps, at most 3 s, looping). The Studio shows `demos/<LABEL>.gif` if it exists; otherwise the drawn hand from `hand_demo.py` if there is one; otherwise the instruction text only. The clips used are saved as `demo_clips` in the session metadata.
+
+**Output.** The session layout is the same as for block sessions (`segments/`, `raw/`, manifest, `quality_report.json`, `session_metadata.json`), plus:
+- `raw/target.csv` (DOT only, about 60 rows per second): `laptop_ns,x,y,vx,vy,phase`, the dot's position and velocity in px, relative to the canvas centre (y < 0 is up, which is forearm FORWARD).
+- New metadata fields: `mode`, `posture`, `gestures_ticked`, `studio_version`, `live_dot_shown`, `live_dot_error`, `demo_clips`, and `time_scale` for time-compressed test runs.
+- Prompt events (`prompt`) in the session events, one per prompted FREE or DOT block.
+- `usable_reps_per_gesture` in `quality_report.json` for REPS sessions.
+
+![Studio: gesture reps (simulated watch)](img/studio_reps.png)
+![Studio: free activity with a prompt (simulated watch)](img/studio_free.png)
+![Studio: dot following, gesture trial (simulated watch)](img/studio_dot.png)

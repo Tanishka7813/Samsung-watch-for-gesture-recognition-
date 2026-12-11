@@ -1,6 +1,6 @@
 # Project status
 
-Last updated: 2026-12-10 (gesture-wise 2-minute timed mode added, now the default)
+Last updated: 2026-12-11 (Phase A: Collection Studio built and tested with the simulated watch; physical-watch check pending)
 
 ## Phase 1: watch sensor capture (done)
 
@@ -166,6 +166,44 @@ The session ran end to end:
 - Repetition workflow with the physical watch
 - Full sessions with participants, to confirm data comes from the watch, not the simulator.
 - Then data collection: the author plus 10–20 participants.
+
+## Phase A: Collection Studio (built 2026-12-11; physical-watch check pending)
+
+**Built:** `tools/studio.py` (session, `--selftest`, CLI), `tools/studio_gui.py` (Tk GUI), `tools/studio_plan.py` (plans for the three modes), `tools/studio_live.py` (the optional "Show my dot" ring), `tools/make_demo_gif.py` (video to `demos/<LABEL>.gif`), `protocols/studio_{gestures,free,dot}.json`. `block_session.py` and its protocols are unchanged.
+- **Modes:** gesture reps (15 per gesture, RESET after movements), free activity with prompted gestures, dot following with 8 directions at 2 speeds and gesture trials.
+- **Postures:** SITTING, STANDING, WALKING; WALKING allows free activity only.
+- **Standard session (about 30 min):** SITTING REPS + FREE + DOT; STANDING REPS + FREE; WALKING FREE 3 min.
+- **Labels:** DOUBLE_PINCH, FLICK_UP, FLICK_DOWN, DOUBLE_ROTATION, REST; spares SINGLE_PINCH, FIST_CLENCH, FLICK_LEFT, FLICK_RIGHT, DOUBLE_TAP. Details in `docs/GESTURE_PROTOCOL.md`.
+
+**Tested, [SIMULATED] (`tools/studio.py --selftest`, simulated watch on localhost, time-compressed):**
+- Every segment lies inside its block by timestamp; blocks are in the planned order; block windows do not overlap and timestamps are strictly increasing.
+- Prompt events fall inside their block and match the plan; `mode`, `posture` and `simulated` are in the metadata; status is `complete`, or `ended_early` when ended early.
+- A second session becomes `session_002`.
+- A paused FREE block is marked WARN with a gap over 150 ms (not OK).
+- A live dot that raises an error is switched off, the error is recorded in `live_dot_error`, and all blocks still come out OK.
+- `gestures_ticked` is recorded; DOT while WALKING is refused.
+- DOT ended early: the last block FAIL, and `target.csv` has rows.
+
+**Tested, [SIMULATED] (unit tests, `tests/test_studio.py`):** plan builders, GIF helper, live dot and session self-test; see the counts below.
+
+**Tested, [SIMULATED] (GUI, unattended, `--autostart` against `tools/fake_watch.py`, durations x0.1):** one session per mode, all with `simulated: true` and status `complete`:
+- DOT: 64/64 blocks OK. The target log ran at 59.9 Hz (it was 42 Hz until `timeBeginPeriod(1)` was added on Windows).
+- REPS: 135/135 blocks OK, 15 usable reps for each of the 5 gestures, 60 reset intervals.
+- FREE sitting: 15/15 blocks OK, prompts logged for the PROMPTED blocks.
+- FREE walking (clips shown first): 15/15 blocks OK.
+- A standard session (REPS then FREE as two sessions), Redo last rep and Pause/Resume also ran correctly.
+
+**Tested, [SIMULATED] (GUI guard tests, `StudioGuiTests`):**
+- WALKING greys out REPS and DOT, and a selected mode switches to FREE.
+- "Show my dot" is disabled for a participant without a calibration profile.
+- End early mid-DOT writes `ended_early` with the target log; a second test covers End early during the REPS countdown.
+
+**Unit and suite results:** `unittest tests.test_studio`: 19 tests (plan 7+2, GIF 2, live dot 3, session self-test 1, GUI 4). Full suite `OPENBLAS_NUM_THREADS=1 python -m unittest discover tests`: Ran 61 tests in 232.599s, OK.
+
+**Physical-watch check: pending.** Nothing in this entry was run on the Galaxy Watch. Still to do, with a participant on the physical watch:
+- one REPS session (4 main gestures x 3 reps), about 2 min of FREE, and a DOT session ended after 4 trials;
+- record the sample rates, packet loss and quality per mode here;
+- confirm the Windows timer fix keeps the target log near 60 Hz in a real session.
 
 ## Phase 4: model training (planned)
 

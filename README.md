@@ -16,6 +16,8 @@ tools/            Laptop tools (Python)
   receiver.py       live stream receiver: discovery, clock sync, loss/latency, live plot
   collect.py        labelled data collection GUI, per repetition (Phase 3)
   block_session.py  data collection app (default: 2 min per gesture, GESTURE/RELAX loop; also 15-rep and 15-min block modes)
+  studio.py         Collection Studio: gesture reps, free activity and dot following for many participants (+ studio_gui, studio_plan, studio_live)
+  make_demo_gif.py  phone video -> demos/<LABEL>.gif clip for the Studio
   hand_demo.py      animated hand demonstrations shown before every rep
   check_dataset.py  dataset quality re-check
   check_csv.py      quality check for CSVs recorded on the watch
@@ -58,7 +60,17 @@ docs/             SETUP.md, ARCHITECTURE.md, GESTURE_PROTOCOL.md
    ```powershell
    .\.venv\Scripts\python tools\block_session.py --protocol protocols\block_default.json
    ```
-5. **Run the tests:**
+5. **Collection Studio** (gesture reps, free activity, dot following; output in `data\participants\`):
+   ```powershell
+   .\.venv\Scripts\python tools\studio.py --watch <watch IP>
+   ```
+   Without `--watch` it tries broadcast discovery. To practise without a watch, start the simulator in another terminal, then the Studio:
+   ```powershell
+   .\.venv\Scripts\python tools\fake_watch.py
+   .\.venv\Scripts\python tools\studio.py --watch 127.0.0.1
+   ```
+   Sessions made this way are marked `simulated` and are excluded from the combined training file. Self-test (about 25 s, no window): `tools\studio.py --selftest`. Gesture clips: `tools\make_demo_gif.py <video> <LABEL>`. Details: [docs/GESTURE_PROTOCOL.md](docs/GESTURE_PROTOCOL.md#collection-studio-2026-12-11).
+6. **Run the tests:**
    ```powershell
    .\.venv\Scripts\python -m unittest discover tests
    .\gradlew.bat testDebugUnitTest
