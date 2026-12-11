@@ -1,0 +1,129 @@
+"""Collection Studio tests. Run: set OPENBLAS_NUM_THREADS=1, then .venv\\Scripts\\python -m unittest tests.test_studio -v"""
+import json, math, os, random, sys, tempfile, unittest
+
+REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, os.path.join(REPO, "tools"))
+import studio_plan as sp  # noqa: E402
+
+P = lambda n: os.path.join(REPO, "protocols", n)  # noqa: E731
+
+
+class StudioPlanTests(unittest.TestCase):
+    def test_walking_only_free(self):
+        self.assertTrue(sp.allowed("FREE", "WALKING"))
+        self.assertFalse(sp.allowed("REPS", "WALKING"))
+        self.assertFalse(sp.allowed("DOT", "WALKING"))
+        for m in sp.MODES:
+            self.assertTrue(sp.allowed(m, "SITTING"))
+        self.assertEqual(sp.standard_session("WALKING"), [("FREE", {"minutes": 3})])
+        self.assertEqual([m for m, _ in sp.standard_session("SITTING")], ["REPS", "FREE", "DOT"])
+        self.assertEqual([m for m, _ in sp.standard_session("STANDING")], ["REPS", "FREE"])
+
+    def test_reps_plan(self):
+        proto = sp.load_studio(P("studio_gestures.json"))
+        plan = sp.reps_plan(proto, ["DOUBLE_PINCH", "REST"])
+        pinch = [i for i in plan if i["gesture"] == "DOUBLE_PINCH"]
+        rest = [i for i in plan if i["gesture"] == "REST"]
+        self.assertEqual([sum(i["kind"] == k for i in pinch) for k in ("ACTIVE", "RESET")], [15, 15])
+        self.assertEqual(len(rest), 15)
+        self.assertTrue(all(i["duration_s"] == 3.0 for i in rest))
+        self.assertTrue(all(i["duration_s"] == (2.5 if i["kind"] == "ACTIVE" else 2.0) for i in pinch))
+        self.assertEqual([(i["gesture"], i["rep"]) for i in plan if i.get("demo")], [("DOUBLE_PINCH", 1), ("REST", 1)])
+
+    def test_free_plan_no_overlap_and_prompts(self):
+        proto = sp.load_studio(P("studio_free.json"))
+        gs = ["DOUBLE_PINCH", "FLICK_UP", "FLICK_DOWN", "REST"]
+        plan = sp.free_plan(proto, "SITTING", gs, 5, random.Random(1))
+        self.assertAlmostEqual(sum(i["duration_s"] for i in plan), 300, delta=0.01)
+        self.assertTrue(all(i["kind"] in ("FREE", "PROMPTED") for i in plan))
+        prompted = [i for i in plan if i["kind"] == "PROMPTED"]
+        self.assertTrue(3 <= len(prompted) <= 6, len(prompted))
+        for i in prompted:
+            self.assertEqual((i["duration_s"], i["prompt_at_s"]), (4.0, 0.5))
+            self.assertIn(i["label"][len("PROMPTED_"):], gs)
+            self.assertEqual(i["gesture"], i["label"][len("PROMPTED_"):])
+        acts = set(proto["activities"]["SITTING"])
+        for i in plan:
+            if i["kind"] == "FREE":
+                self.assertTrue(i["label"].startswith("FREE_") and i["label"][5:] in acts)
+        # rebuild activity spans: consecutive same-label FREE items, PROMPTED blocks sit inside them
+        t, spans, cur = 0.0, [], None  # cur = [label, start, prompt starts]
+        for k, i in enumerate(plan):
+            if i["kind"] == "FREE":
+                if cur is None or cur[0] != i["label"]:
+                    cur = [i["label"], t, []]
+                    spans.append(cur)
+                cur.append(t + i["duration_s"])
+            else:
+                cur[2].append((t, t + i["duration_s"]))
+            t += i["duration_s"]
+        for lab, start, prompts, *ends in spans:
+            end = ends[-1]
+            for ps, pe in prompts:
+                self.assertGreaterEqual(ps - start, 10 - 1e-9)
+                self.assertGreaterEqual(end - pe, 10 - 1e-9)
+
+    def test_free_plan_minimum(self):
+        proto = sp.load_studio(P("studio_free.json"))
+        plan = sp.free_plan(proto, "SITTING", ["REST"], 2, random.Random(1))
+        self.assertGreaterEqual(sum(i["kind"] == "PROMPTED" for i in plan), 1)
+        self.assertAlmostEqual(sum(i["duration_s"] for i in plan), 120, delta=0.01)
+
+    def test_dot_plan(self):
+        proto = sp.load_studio(P("studio_dot.json"))
+        gs = ["DOUBLE_PINCH", "FLICK_UP"]
+        plan = sp.dot_plan(proto, gs, random.Random(1))
+        self.assertEqual(len(plan), 16 * 4)
+        gesture_trials = 0
+        for k in range(0, len(plan), 4):
+            h0, mv, h1, ret = plan[k:k + 4]
+            self.assertEqual((h0["label"], h0["kind"], h0["duration_s"]), ("DOT_HOLD", "DOT_HOLD", 2.0))
+            self.assertEqual((ret["label"], ret["kind"]), ("DOT_RETURN", "DOT_RETURN"))
+            self.assertEqual(h1["duration_s"], 1.5)
+            self.assertEqual(mv["kind"], "DOT")
+            d = math.dist(mv["from_xy"], mv["to_xy"])
+            self.assertAlmostEqual(mv["duration_s"], d / mv["speed_px_s"], places=6)
+            labelled = [i for i in (h1, mv) if i["gesture"] in gs]
+            if labelled:
+                gesture_trials += 1
+                self.assertEqual(len(labelled), 1)
+                i = labelled[0]
+                self.assertTrue(i["label"].endswith("_" + i["gesture"]))
+                self.assertIn("prompt_at_s", i)
+                self.assertTrue(i["label"].startswith("DOT_HOLD_" if i is h1 else "DOT_MOVE_"))
+            else:
+                self.assertEqual(h1["label"], "DOT_HOLD")
+                self.assertRegex(mv["label"], r"^DOT_[A-Z_]+_(SLOW|FAST)$")
+        self.assertEqual(gesture_trials, 4)
+        fwd = next(i for i in plan if i["kind"] == "DOT" and "FORWARD" in i["label"] and "RIGHT" not in i["label"] and "LEFT" not in i["label"])
+        right = next(i for i in plan if i["kind"] == "DOT" and "RIGHT" in i["label"] and "FORWARD" not in i["label"] and "BACKWARD" not in i["label"])
+        self.assertLess(fwd["to_xy"][1], 0)
+        self.assertGreater(right["to_xy"][0], 0)
+
+    def test_target_state(self):
+        proto = sp.load_studio(P("studio_dot.json"))
+        proto = {**proto, "gesture_share": 0}
+        plan = sp.dot_plan(proto, ["DOUBLE_PINCH"], random.Random(1))
+        mv = next(i for i in plan if i["label"] == "DOT_RIGHT_SLOW")
+        self.assertEqual(sp.target_state(mv, 0), (*mv["from_xy"], 80, 0))
+        end = sp.target_state(mv, mv["duration_s"])
+        self.assertEqual(end[:2], tuple(mv["to_xy"]))
+        self.assertEqual(end[2:], (80, 0))
+        hold = plan[0]
+        self.assertEqual(sp.target_state(hold, 1.0)[2:], (0, 0))
+
+    def test_bad_label_rejected(self):
+        with open(P("studio_gestures.json"), encoding="utf-8") as f:
+            d = json.load(f)
+        d["gestures"] = ["pinch"]
+        d["sequence"] = ["pinch"]
+        with tempfile.TemporaryDirectory() as td:
+            p = os.path.join(td, "bad.json")
+            with open(p, "w") as f:
+                json.dump(d, f)
+            with self.assertRaises(AssertionError):
+                sp.load_studio(p)
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -1,0 +1,59 @@
+{
+  "name": "studio_gestures",
+  "mode": "reps",
+  "description": "Collection Studio gesture reps: 15 per gesture, 2 s RESET after each movement; REST has no RESET.",
+  "reps": 15,
+  "rep_s": 2.5,
+  "rest_s": 3.0,
+  "reset_s": 2.0,
+  "countdown_s": 3,
+  "completed_s": 2,
+  "gestures": [
+    "DOUBLE_PINCH",
+    "FLICK_UP",
+    "FLICK_DOWN",
+    "DOUBLE_ROTATION",
+    "REST"
+  ],
+  "spares": [
+    "SINGLE_PINCH",
+    "FIST_CLENCH",
+    "FLICK_LEFT",
+    "FLICK_RIGHT",
+    "DOUBLE_TAP"
+  ],
+  "sequence": [
+    "DOUBLE_PINCH",
+    "FLICK_UP",
+    "FLICK_DOWN",
+    "DOUBLE_ROTATION",
+    "REST"
+  ],
+  "rest_labels": [
+    "REST"
+  ],
+  "display": {
+    "DOUBLE_PINCH": "DOUBLE PINCH",
+    "FLICK_UP": "FLICK UP",
+    "FLICK_DOWN": "FLICK DOWN",
+    "DOUBLE_ROTATION": "DOUBLE ROTATION",
+    "REST": "REST / RELAX",
+    "SINGLE_PINCH": "SINGLE PINCH",
+    "FIST_CLENCH": "FIST CLENCH",
+    "FLICK_LEFT": "FLICK LEFT",
+    "FLICK_RIGHT": "FLICK RIGHT",
+    "DOUBLE_TAP": "DOUBLE-TAP"
+  },
+  "instructions": {
+    "DOUBLE_PINCH": "Thumb tip taps the index fingertip twice, quickly. The rest of the hand stays relaxed.",
+    "FLICK_UP": "A quick upward flick of the hand at the wrist, then back. The forearm stays still.",
+    "FLICK_DOWN": "A quick downward flick of the hand at the wrist, then back. The forearm stays still.",
+    "DOUBLE_ROTATION": "Twist the forearm outward so the palm turns up, then back, twice, quickly.",
+    "REST": "Keep your hand relaxed and still until the recording ends.",
+    "SINGLE_PINCH": "Thumb tip taps the index fingertip once, quickly. The rest of the hand stays relaxed.",
+    "FIST_CLENCH": "Close the hand into a fist, then open it. The forearm stays still.",
+    "FLICK_LEFT": "A quick flick of the hand to the left at the wrist, then back. The forearm stays still.",
+    "FLICK_RIGHT": "A quick flick of the hand to the right at the wrist, then back. The forearm stays still.",
+    "DOUBLE_TAP": "Tap thumb against index + middle fingers twice, quickly."
+  }
+}

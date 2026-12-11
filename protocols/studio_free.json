@@ -1,0 +1,33 @@
+{
+  "minutes": 5,
+  "activity_s": [
+    30,
+    60
+  ],
+  "prompt_every_s": 60,
+  "edge_s": 10,
+  "prompt_pre_s": 0.5,
+  "prompt_post_s": 3.5,
+  "activities": {
+    "SITTING": [
+      "TYPING",
+      "MOUSE",
+      "DRINKING",
+      "TALKING",
+      "SCRATCHING",
+      "CHECK_WATCH",
+      "PHONE"
+    ],
+    "STANDING": [
+      "TALKING",
+      "CHECK_WATCH",
+      "POINTING",
+      "POCKETS"
+    ],
+    "WALKING": [
+      "WALK",
+      "WALK_CHECK_WATCH",
+      "CARRY"
+    ]
+  }
+}
