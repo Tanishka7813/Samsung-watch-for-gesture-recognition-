@@ -360,5 +360,185 @@ class Step3FusionTests(unittest.TestCase):
         self.assertLess(abs(peak.lin_room[1]) + abs(peak.lin_room[2]), 0.3)
 
 
+class Step4CalibrationTests(unittest.TestCase):
+    """Personal calibration on a synthetic watch strapped on at a known angle (no watch, no cursor)."""
+
+    def setUp(self):
+        sys.path.insert(0, ROOT)
+
+    @staticmethod
+    def _q(axis, deg):
+        import math
+        h = math.radians(deg) / 2
+        return (math.cos(h),) + tuple(math.sin(h) * a for a in axis)
+
+    def _mount(self, restrap_deg=0.0):
+        """watch -> body rotation: tilted 20° about body x, turned 30° about up, then rotated about the forearm."""
+        from control.fusion import qmul
+        q = qmul(self._q((0, 0, 1), 30), self._q((1, 0, 0), 20))
+        return qmul(q, self._q((0, 1, 0), restrap_deg))
+
+    def _session(self, mount, steps=None, move=None, gap_at=None, neutral_shake=0.0, stop_at=None, seed=1):
+        """Feed a whole protocol through a Session. move(name) -> body direction of that step's out-and-back, or None."""
+        import math, random
+        from control import calibration as cal
+        from control.clean import G
+        from control.fusion import rotate
+        from control.stream import Frame
+        steps = steps or cal.CAL_STEPS
+        rnd = random.Random(seed)
+        dirs = {"RIGHT": (1, 0, 0), "FORWARD": (0, 1, 0), "LEFT": (-1, 0, 0), "BACKWARD": (0, -1, 0),
+                "SLOW": (1, 0, 0), "FAST": (1, 0, 0)}
+        move = move or (lambda name: dirs.get(name))
+        shape = {"SLOW": (0.3, 2.5), "FAST": (0.3, 1.0)}         # amplitude m, duration s
+        s = cal.Session(steps)
+        s.frames = []
+        qi = (mount[0], -mount[1], -mount[2], -mount[3])
+        bias = (0.008, -0.006, 0.005)
+        warm, total = 1.0, sum(x[2] for x in steps) + 0.5
+        for k in range(int((warm + total) * 100)):
+            t = k / 100
+            if stop_at is not None and t - warm > stop_at:
+                break
+            if k == int(warm * 100):
+                s.arm()
+            a_body, el = [0.0, 0.0, 0.0], t - warm
+            st = s.state()
+            if el >= 0 and st:
+                i, name, _, into = st
+                tau = into - 0.3                                  # movement starts 0.3 s into its window
+                A, T = shape.get(name, (0.2, 1.5))
+                d = move(name)
+                if d and 0 <= tau < T:                            # x(t) = A sin²(πt/T): out and back
+                    acc = A * 2 * math.pi ** 2 / T ** 2 * math.cos(2 * math.pi * tau / T)
+                    a_body = [acc * v for v in d]
+                if name == "NEUTRAL" and neutral_shake:
+                    a_body = [neutral_shake * math.sin(2 * math.pi * 3 * el), 0.0, 0.0]
+            acc = rotate(qi, (a_body[0], a_body[1], a_body[2] + G))   # specific force in the watch frame
+            acc = tuple(v + rnd.gauss(0, 0.05) for v in acc)
+            gyro = tuple(b + rnd.gauss(0, 0.01) for b in bias)
+            gap = gap_at is not None and abs(el - gap_at) < 0.005
+            f = Frame(k * 10_000_000, 0, acc, gyro, 0.0 if k == 0 else 0.01, gap)
+            s.frames.append((f, s.armed))
+            s.on_frame(f)
+        return s
+
+    @staticmethod
+    def _R(q):
+        import numpy as np
+        from control.fusion import rotate
+        return np.array([rotate(q, e) for e in np.eye(3)]).T            # columns = watch axes in the body frame
+
+    def _angles(self, C, R):
+        import math, numpy as np
+        return [math.degrees(math.acos(min(1.0, float(np.dot(C[i], R[i]))))) for i in range(3)]
+
+    def test_recovers_mounting_and_restrap(self):
+        import numpy as np
+        from control import calibration as cal
+        for restrap in (0.0, 40.0):
+            m = self._mount(restrap)
+            p = cal.calibrate(self._session(m).samples, "P001")
+            C = np.array(p["axes"]["C"])
+            self.assertLess(max(self._angles(C, self._R(m))), 3.0, restrap)   # C = true watch -> body rotation
+            self.assertAlmostEqual(np.linalg.det(C), 1.0, places=9)           # right-handed
+            self.assertLess(np.abs(C @ C.T - np.eye(3)).max(), 1e-9)
+            self.assertLess(p["axes"]["up_vs_gravity_deg"], 3.0)
+            n = p["neutral"]
+            self.assertLess(np.abs(np.array(n["gyro_bias"]) - (0.008, -0.006, 0.005)).max(), 0.003)
+            self.assertAlmostEqual(np.linalg.norm(n["g0"]), 9.81, delta=0.05)
+            self.assertAlmostEqual(n["acc_move"], np.clip(4 * np.linalg.norm(n["sigma_acc"]), .15, .6), places=9)
+            s = p["sensitivity"]
+            self.assertAlmostEqual(s["p20"], 0.377, delta=0.08)                # slow: 0.3 m·π/2.5 s
+            self.assertAlmostEqual(s["p80"], 0.942, delta=0.15)                # fast: 0.3 m·π/1.0 s
+            self.assertEqual(cal.normalised_speed(0.0, p), 0.0)
+            self.assertEqual(cal.normalised_speed(5.0, p), 1.0)
+
+    def test_restrap_needs_recalibration_and_direction_check(self):
+        import numpy as np
+        from control import calibration as cal
+        old = cal.calibrate(self._session(self._mount(0)).samples, "P001")
+        new = cal.calibrate(self._session(self._mount(40), seed=2).samples, "P001")
+        same = cal.calibrate(self._session(self._mount(0), seed=3).samples, "P001")
+        self.assertLess(max(cal.compare(old, same).values()), 10.0)          # calibrated twice: agree within 10°
+        self.assertGreater(max(cal.compare(old, new).values()), 30.0)        # re-strapped 40°: clearly different
+        check = self._session(self._mount(40), steps=cal.VERIFY_STEPS, seed=4).samples
+        good = cal.directions(check, new["axes"]["C"])
+        self.assertEqual([r[0] for r in good], ["RIGHT", "FORWARD", "LEFT", "BACKWARD"])
+        self.assertLess(max(abs(r[2]) for r in good), 10.0)                  # new profile: directions right
+        stale = cal.directions(check, old["axes"]["C"])
+        self.assertGreater(max(abs(r[2]) for r in stale), 15.0)              # old profile after re-strap: wrong
+
+    def test_profile_save_load_history_and_damage(self):
+        import json, tempfile
+        from control import calibration as cal
+        root = tempfile.mkdtemp()
+        p = cal.calibrate(self._session(self._mount(0)).samples, "P001")
+        path = cal.save_profile(p, root)
+        self.assertTrue(path.endswith("P001.json"))
+        self.assertEqual(cal.load_profile("P001", root), json.loads(json.dumps(p)))
+        cal.save_profile(dict(p, created="later"), root)                     # second calibration
+        self.assertEqual(cal.load_profile("P001", root)["created"], "later")
+        self.assertEqual(cal.previous_profile("P001", root)["created"], p["created"])
+        with self.assertRaises(cal.CalibrationError):
+            cal.load_profile("P002", root)                                    # missing
+        for bad in ("../x", "P1", ""):
+            with self.assertRaises(cal.CalibrationError):
+                cal.profile_path(bad, root)                                   # no path tricks
+        broken = json.loads(json.dumps(p))
+        broken["axes"]["C"][0] = [2, 0, 0]
+        with open(path, "w") as fh:
+            fh.write(json.dumps(broken))
+        with self.assertRaises(cal.CalibrationError):
+            cal.load_profile("P001", root)                                    # not a rotation
+        with open(path, "w") as fh:
+            fh.write("{not json")
+        with self.assertRaises(cal.CalibrationError):
+            cal.load_profile("P001", root)
+        del broken["sensitivity"]
+        with self.assertRaises(cal.CalibrationError):
+            cal.save_profile(broken, root)                                    # incomplete profiles are never written
+
+    def test_rest_waits_until_the_hand_is_still(self):
+        from control import calibration as cal
+        dirs = {"RIGHT": (1, 0, 0), "FORWARD": (0, 1, 0), "SLOW": (1, 0, 0), "FAST": (1, 0, 0)}
+        calm = self._session(self._mount(0)).samples
+        busy = self._session(self._mount(0), move=lambda n: (1, 0, 0) if n == "REST" else dirs.get(n)).samples
+        first = lambda ss: next(x.t for x in ss if x.step == "RIGHT")
+        self.assertAlmostEqual(first(calm), 9.0, delta=0.1)                 # nominal: PREP 2.5 + NEUTRAL 5 + REST 1.5
+        self.assertGreater(first(busy), 9.0 + 0.4)                          # still moving at 1.5 s: the cue waits
+        self.assertLess(first(busy), 9.0 + cal.WAIT_MAX_S)
+
+    def test_replay_reproduces_live_step_boundaries(self):
+        from control import calibration as cal
+        dirs = {"RIGHT": (1, 0, 0), "FORWARD": (0, 1, 0), "SLOW": (1, 0, 0), "FAST": (1, 0, 0)}
+        live = self._session(self._mount(0), move=lambda n: (1, 0, 0) if n == "REST" else dirs.get(n))
+        r = cal.Session(live.steps, live.starts)
+        for f, armed in live.frames[100:]:          # replay starts later: different filter warm-up, same labels
+            if armed:
+                r.arm()
+            r.on_frame(f)
+        self.assertEqual([(x.step, x.rep) for x in r.samples], [(x.step, x.rep) for x in live.samples])
+
+    def test_invalid_sessions_are_rejected(self):
+        from control import calibration as cal
+        m = self._mount(0)
+        moves = lambda n, d: None if n in ("PREP", "NEUTRAL", "REST") else d
+        cases = {
+            "no movement": (dict(move=lambda n: None), "RIGHT"),
+            "same direction": (dict(move=lambda n: moves(n, (1, 0, 0))), "apart"),
+            "moved while holding still": (dict(neutral_shake=1.5), "hold-still"),
+            "gap while holding still": (dict(gap_at=5.0), "dropped out"),
+            "interrupted": (dict(stop_at=20.0), "FORWARD"),
+            "too few speed movements": (dict(move=lambda n: None if n in ("FAST",) else
+                                 {"RIGHT": (1, 0, 0), "FORWARD": (0, 1, 0), "SLOW": (1, 0, 0)}.get(n)), "speed"),
+            "vertical moves": (dict(move=lambda n: moves(n, {"FORWARD": (0, 0, 1)}.get(n, (1, 0, 0)))), "gravity"),
+        }
+        for what, (kw, msg) in cases.items():
+            with self.assertRaises(cal.CalibrationError, msg=what) as cm:
+                cal.calibrate(self._session(m, **kw).samples, "P001")
+            self.assertIn(msg, str(cm.exception), what)
+
+
 if __name__ == "__main__":
     unittest.main()
