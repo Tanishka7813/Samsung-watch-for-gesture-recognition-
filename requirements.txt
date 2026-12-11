@@ -2,3 +2,5 @@
 #   python -m venv .venv && .venv\Scripts\python -m pip install -r requirements.txt
 matplotlib==3.11.2
 numpy==2.5.5
+imageio==2.38.2
+imageio-ffmpeg==0.8.2

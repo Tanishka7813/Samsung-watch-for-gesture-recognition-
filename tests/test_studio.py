@@ -154,5 +154,28 @@ class StudioPlanTests(unittest.TestCase):
                 sp.load_studio(p)
 
 
+class DemoGifTests(unittest.TestCase):
+    def test_label_validated(self):
+        import make_demo_gif as m
+        with self.assertRaises(ValueError):
+            m.make_gif("x.mp4", "pinch")
+
+    def test_roundtrip(self):
+        import numpy as np
+        import imageio.v3 as iio
+        from PIL import Image
+        import make_demo_gif as m
+        with tempfile.TemporaryDirectory() as tmp:
+            src = os.path.join(tmp, "t.mp4")
+            frames = [np.full((96, 128, 3), 20 * i, np.uint8) for i in range(10)]
+            iio.imwrite(src, frames, fps=10)
+            out = m.make_gif(src, "TEST_CLIP", out_dir=tmp)
+            self.assertEqual(out, os.path.join(tmp, "TEST_CLIP.gif"))
+            with Image.open(out) as g:
+                self.assertGreaterEqual(g.n_frames, 10)
+                self.assertEqual(g.width, 320)
+                self.assertIn("loop", g.info)
+
+
 if __name__ == "__main__":
     unittest.main()
