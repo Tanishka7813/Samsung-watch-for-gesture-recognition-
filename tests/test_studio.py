@@ -246,5 +246,81 @@ class StudioSessionTests(unittest.TestCase):
         self.assertIn("studio selftest OK", r.stdout)
 
 
+class StudioGuiTests(unittest.TestCase):
+    """The setup-panel guards and End early, on a withdrawn Tk window. P001 has a calibration profile, P002 has none."""
+
+    def setUp(self):
+        import tkinter as tk
+        try:
+            self.win = tk.Tk()
+        except tk.TclError as e:
+            self.skipTest(f"no display: {e}")
+        self.win.withdraw()
+        self.root, self.cal = tempfile.mkdtemp(), tempfile.mkdtemp()
+        with open(os.path.join(self.root, "participants.csv"), "w") as f:
+            f.write("id,created,wrist,handedness,age_band\nP001,x,left,right,\nP002,x,right,right,\n")
+        prof = LiveDotTests._profile()  # (puts the repo on sys.path)
+        from control import calibration as cal
+        cal.save_profile(prof, self.cal)
+
+    def tearDown(self):
+        self.win.destroy()
+
+    def _app(self, *extra):
+        import studio, studio_gui
+        app = studio_gui.App(self.win, studio.parser().parse_args(
+            ["--root", self.root, "--cal-root", self.cal, "--watch", "127.0.0.1", *extra]))
+        app.quiet = True  # no dialogs or beeps
+        return app
+
+    def test_walking_greys_out_reps_and_dot(self):
+        app = self._app()
+        app.v_mode.set("DOT")
+        app.v_posture.set("WALKING")
+        self.assertEqual({m: rb.instate(["disabled"]) for m, rb in app.rb_mode.items()},
+                         {"REPS": True, "FREE": False, "DOT": True})
+        self.assertEqual(app.v_mode.get(), "FREE")
+        app.v_posture.set("SITTING")
+        self.assertFalse(any(rb.instate(["disabled"]) for rb in app.rb_mode.values()))
+
+    def test_show_my_dot_needs_a_profile(self):
+        app = self._app()
+        for pid, enabled in (("P002", False), ("P001", True), ("New…", False)):
+            app.v_pid.set(pid)
+            self.assertEqual(app.cb_live.instate(["!disabled"]), enabled, pid)
+            self.assertEqual(app.v_live_note.get(), "" if enabled else "Calibrate this participant first", pid)
+
+    def test_end_early_mid_dot_writes_ended_early(self):
+        import csv, socket, threading, time
+        import fake_watch
+        wsock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        wsock.bind(("127.0.0.1", 0))
+        stop = threading.Event()
+        threading.Thread(target=fake_watch.run, args=(stop, wsock), daemon=True).start()
+        self.addCleanup(lambda: (stop.set(), time.sleep(0.05), wsock.close()))
+        app = self._app("--port", "0", "--ctrl-port", str(wsock.getsockname()[1]))
+        app.v_pid.set("P001")
+        app.v_mode.set("DOT")
+        app.v_live.set(True)
+        app.start()
+        s, t0 = app.s, time.time()
+        while not (s.blocks and app.blk):  # inside the first move, mid-trial
+            self.assertLess(time.time() - t0, 30, "the dot session never got past its first hold")
+            self.win.update()
+            time.sleep(0.005)
+        app.end_early()
+        def read(*p):
+            with open(os.path.join(s.dir, *p)) as f:
+                return f.read()
+        meta = json.loads(read("metadata", "session_metadata.json"))
+        self.assertEqual((meta["status"], meta["mode"], meta["simulated"], meta["live_dot_shown"]),
+                         ("ended_early", "DOT", True, True))
+        blocks = list(csv.DictReader(read("metadata", "blocks.csv").splitlines()))
+        self.assertEqual([(b["kind"], b["completed"]) for b in blocks], [("DOT_HOLD", "1"), ("DOT", "0")])
+        self.assertGreater(len(read("raw", "target.csv").splitlines()), 10)
+        self.assertIsNone(app.s)
+        self.assertTrue(app.b_start.instate(["!disabled"]))
+
+
 if __name__ == "__main__":
     unittest.main()

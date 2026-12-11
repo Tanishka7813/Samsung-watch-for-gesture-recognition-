@@ -1,7 +1,9 @@
 """Collection Studio: record labelled Galaxy Watch IMU data from many participants (REPS / FREE / DOT sessions).
 
     .venv\\Scripts\\python tools\\studio.py --selftest      # simulated watch on localhost, no hardware
-    .venv\\Scripts\\python tools\\studio.py --watch IP      # GUI (comes in Task 5)
+    .venv\\Scripts\\python tools\\studio.py --watch IP      # GUI (tools/studio_gui.py)
+    .venv\\Scripts\\python tools\\studio.py --watch 127.0.0.1 --root %TEMP%\\studio --autostart DOT --scale 0.1
+                                                         # dev: fill the panel, run one session, exit
 
 StudioSession adds to BlockSession: the dot's target path (raw/target.csv), prompt events, and the live dot feed.
 """
@@ -10,7 +12,7 @@ import argparse, csv, json, os, random, socket, subprocess, sys, threading, time
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from block_session import BlockSession, REPO  # noqa: E402
 from receiver import now_ns, DATA_PORT, CTRL_PORT  # noqa: E402
-from studio_plan import allowed, load_studio, reps_plan, free_plan, dot_plan, target_state  # noqa: E402
+from studio_plan import MODES, POSTURES, allowed, load_studio, reps_plan, free_plan, dot_plan, target_state  # noqa: E402
 
 STUDIO_VERSION = "studio-1"
 
@@ -203,12 +205,29 @@ def selftest():
     print("studio selftest OK ->", root)
 
 
-if __name__ == "__main__":
+def parser():
     ap = argparse.ArgumentParser()
     ap.add_argument("--selftest", action="store_true")
     ap.add_argument("--watch", help="watch IP (default: broadcast discovery)")
+    ap.add_argument("--root", default=os.path.join(REPO, "data", "participants"), help="participants folder")
+    ap.add_argument("--autostart", choices=MODES, help="dev: start one session of this mode, exit when it finishes")
+    ap.add_argument("--posture", choices=POSTURES, default="SITTING", help="with --autostart")
+    ap.add_argument("--pid", help="with --autostart (default: a new participant)")
+    ap.add_argument("--scale", type=float, default=1.0, help="with --autostart: multiply all durations, e.g. 0.1")
+    ap.add_argument("--shot", help=argparse.SUPPRESS)  # with --autostart: screenshot of the window mid-session
+    ap.add_argument("--cal-root", help=argparse.SUPPRESS)  # calibration profiles folder (tests)
+    ap.add_argument("--port", type=int, default=DATA_PORT, help=argparse.SUPPRESS)
+    ap.add_argument("--ctrl-port", type=int, default=CTRL_PORT, help=argparse.SUPPRESS)
+    return ap
+
+
+if __name__ == "__main__":
+    ap = parser()
     a = ap.parse_args()
+    if a.autostart and not allowed(a.autostart, a.posture):
+        ap.error(f"{a.autostart} is not allowed while {a.posture}")
     if a.selftest:
         selftest()
     else:
-        print("GUI comes in Task 5")
+        import studio_gui
+        studio_gui.gui(a)

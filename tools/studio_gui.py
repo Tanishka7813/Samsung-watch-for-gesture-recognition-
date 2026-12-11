@@ -1,0 +1,747 @@
+"""Collection Studio GUI (Tk): setup panel, a REPS / FREE / DOT main area and live plots. Started by tools/studio.py.
+
+The dot is display only: nothing here moves the OS cursor. No participant names are asked for or stored.
+"""
+import csv, json, os, random, re, sys, threading, time
+import tkinter as tk
+from tkinter import ttk, messagebox
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import hand_demo  # noqa: E402
+from block_session import REPO  # noqa: E402
+from collect import next_participant_id  # noqa: E402
+from receiver import now_ns  # noqa: E402
+from studio import StudioSession  # noqa: E402
+from studio_live import LiveDot, calibration  # noqa: E402
+from studio_plan import (MODES, POSTURES, allowed, standard_session, load_studio, reps_plan, free_plan,  # noqa: E402
+                         dot_plan, target_state)
+
+PROTOS = {"REPS": "studio_gestures.json", "FREE": "studio_free.json", "DOT": "studio_dot.json"}
+MODE_NAMES = {"REPS": "Gesture reps", "FREE": "Free activity", "DOT": "Dot following"}
+NEW = "New…"
+CANVAS = 600
+PROMPT_S = 3.0  # the FREE prompt stays on screen this long
+MIN_S = 0.3     # --scale keeps every block at least this long so the watch still delivers samples
+DOT_R, LIVE_R = 14, 10
+BG = "#fafaf8"
+
+
+def mmss(sec):
+    sec = max(0, int(sec))
+    return f"{sec // 60:02d}:{sec % 60:02d}"
+
+
+class App:
+    def __init__(self, win, a):
+        self.win, self.a, self.k = win, a, a.scale
+        self.quiet = bool(a.autostart)  # no dialogs or beeps (dev runs and tests)
+        self.cal_root = a.cal_root or calibration.CAL_DIR
+        os.makedirs(a.root, exist_ok=True)
+        self.ip_file = os.path.join(a.root, "last_watch_ip.txt")
+        self.gp = load_studio(os.path.join(REPO, "protocols", PROTOS["REPS"]))  # names and instructions of gestures
+        self.s, self.mode, self.phase, self.queue, self.ticks, self.shot_done = None, None, "setup", [], 0, False
+        win.title("Collection Studio")
+        win.geometry("1360x960")
+        win.columnconfigure(1, weight=1)
+        win.rowconfigure(0, weight=1)
+        self._left()
+        self._main()
+        self._bottom()
+        win.protocol("WM_DELETE_WINDOW", self.on_close)
+        self.on_pid()
+        self.refresh_modes()
+        if a.autostart:
+            self.v_posture.set(a.posture)
+            self.v_mode.set(a.autostart)
+            if a.pid:
+                (self.v_pid if a.pid in self.parts else self.new_pid).set(a.pid)
+            win.after(300, self.start)
+        self.tick()
+
+    # --- layout ------------------------------------------------------------------------------------------
+    def _left(self):
+        L = ttk.Frame(self.win, padding=10)
+        L.grid(row=0, column=0, rowspan=2, sticky="ns")
+        self.setup = []  # widgets locked while a session runs
+
+        def head(t):
+            ttk.Label(L, text=t, font=("Segoe UI", 10, "bold")).pack(anchor="w", pady=(10, 1))
+
+        def lock(w):
+            self.setup.append(w)
+            return w
+
+        head("Participant")
+        self.parts = self._participants()
+        self.v_pid = tk.StringVar(value=NEW)
+        self.cb_pid = lock(ttk.Combobox(L, textvariable=self.v_pid, values=list(self.parts) + [NEW], state="readonly",
+                                        width=14))
+        self.cb_pid.pack(anchor="w")
+        self.nf = nf = ttk.Frame(L)  # shown only for a new participant
+        self.new_pid = tk.StringVar(value=next_participant_id(self.a.root)[0])
+        ttk.Label(nf, text="New ID").grid(row=0, column=0, sticky="w")
+        ttk.Label(nf, textvariable=self.new_pid).grid(row=0, column=1, sticky="w")
+        self.v_wrist, self.v_hand, self.v_age = tk.StringVar(value="left"), tk.StringVar(value="right"), tk.StringVar()
+        for r, (lbl, var, vals) in enumerate((("Wrist", self.v_wrist, ["left", "right"]),
+                                              ("Dominant hand", self.v_hand, ["right", "left", "both"]),
+                                              ("Age band", self.v_age, ["", "<18", "18-29", "30-44", "45-59", "60+"])), 1):
+            ttk.Label(nf, text=lbl).grid(row=r, column=0, sticky="w", padx=(0, 6))
+            cb = lock(ttk.Combobox(nf, textvariable=var, values=vals, width=7, state="readonly"))
+            cb.grid(row=r, column=1, sticky="w")
+        self.v_pid.trace_add("write", lambda *_: self.on_pid())
+
+        head("Watch IP")
+        row = ttk.Frame(L)
+        row.pack(anchor="w")
+        ip = ""
+        if os.path.exists(self.ip_file):
+            with open(self.ip_file) as f:
+                ip = f.read().strip()
+        self.v_ip = tk.StringVar(value=self.a.watch or ip)
+        lock(ttk.Entry(row, textvariable=self.v_ip, width=16)).pack(side="left")  # empty = broadcast discovery
+        self.light = tk.Canvas(row, width=18, height=18, highlightthickness=0)
+        self.light.pack(side="left", padx=6)
+        self.light_dot = self.light.create_oval(3, 3, 15, 15, fill="#9e9e9e", outline="")
+
+        head("Posture")
+        self.v_posture = tk.StringVar(value="SITTING")
+        for p in POSTURES:
+            lock(ttk.Radiobutton(L, text=p.capitalize(), value=p, variable=self.v_posture)).pack(anchor="w")
+        self.v_posture.trace_add("write", lambda *_: self.refresh_modes())
+
+        head("Mode")
+        self.v_mode = tk.StringVar(value="REPS")
+        self.rb_mode = {}
+        for m in MODES:
+            self.rb_mode[m] = lock(ttk.Radiobutton(L, text=MODE_NAMES[m], value=m, variable=self.v_mode))
+            self.rb_mode[m].pack(anchor="w")
+        self.v_mode.trace_add("write", lambda *_: self.phase == "setup" and self.show_mode(self.v_mode.get()))
+
+        head("Gestures")
+        self.g_vars = {}
+        for g in self.gp["gestures"] + self.gp["spares"]:
+            self.g_vars[g] = tk.BooleanVar(value=g in self.gp["gestures"])
+            lock(ttk.Checkbutton(L, text=self.disp(g) + ("  (spare)" if g in self.gp["spares"] else ""),
+                                 variable=self.g_vars[g])).pack(anchor="w")
+
+        head("Free activity minutes")
+        self.v_min = tk.StringVar(value=str(load_studio(os.path.join(REPO, "protocols", PROTOS["FREE"]))["minutes"]))
+        lock(ttk.Spinbox(L, from_=2, to=15, textvariable=self.v_min, width=5)).pack(anchor="w")
+        self.v_std = tk.BooleanVar(value=False)
+        lock(ttk.Checkbutton(L, text="Standard session (all modes for this posture)", variable=self.v_std)).pack(
+            anchor="w", pady=(8, 0))
+        self.v_live = tk.BooleanVar(value=False)
+        self.cb_live = lock(ttk.Checkbutton(L, text="Show my dot", variable=self.v_live))
+        self.cb_live.pack(anchor="w", pady=(4, 0))
+        self.v_live_note = tk.StringVar()
+        ttk.Label(L, textvariable=self.v_live_note, foreground="#c62828").pack(anchor="w")
+
+        bf = ttk.Frame(L)
+        bf.pack(anchor="w", pady=(14, 0), fill="x")
+        self.b_start = lock(ttk.Button(bf, text="Start", command=self.start))
+        self.b_pause = ttk.Button(bf, text="Pause", command=self.toggle_pause, state="disabled")
+        self.b_end = ttk.Button(bf, text="End early", command=self.end_early, state="disabled")
+        self.b_redo = ttk.Button(bf, text="Redo last rep", command=self.redo, state="disabled")
+        for b in (self.b_start, self.b_pause, self.b_end, self.b_redo):
+            b.pack(fill="x", pady=2)
+
+    def _main(self):
+        M = tk.Frame(self.win, bg=BG)
+        M.grid(row=0, column=1, sticky="nsew")
+        self.M = M
+        self.f_text = tk.Frame(M, bg=BG)
+        self.demo = tk.Label(self.f_text, bg=BG)
+        self.demo.pack(side="left", padx=10)
+        col = tk.Frame(self.f_text, bg=BG)
+        col.pack(side="left", fill="both", expand=True, pady=20)
+        self.v, self.lbl = {}, {}
+        for k, size, bold in (("title", 26, 1), ("rep", 22, 1), ("stat", 18, 1), ("big", 64, 1), ("bar", 0, 0),
+                              ("instr", 14, 0), ("last", 10, 0)):
+            if k == "bar":
+                self.bar = ttk.Progressbar(col, length=480, maximum=1000)
+                self.bar.pack(pady=6)
+                continue
+            self.v[k] = tk.StringVar()
+            self.lbl[k] = tk.Label(col, textvariable=self.v[k], font=("Segoe UI", size, "bold" if bold else "normal"),
+                                   bg=BG, fg="#222", wraplength=720)
+            self.lbl[k].pack(pady=2)
+        self.f_dot = tk.Frame(M, bg=BG)
+        self.cv = tk.Canvas(self.f_dot, width=CANVAS, height=CANVAS, bg="white", highlightthickness=1,
+                            highlightbackground="#bbb")
+        self.cv.pack(pady=12)
+        c = CANVAS / 2
+        self.cv.create_line(c - 10, c, c + 10, c, fill="#ccc")
+        self.cv.create_line(c, c - 10, c, c + 10, fill="#ccc")
+        self.o_live = self.cv.create_oval(0, 0, 0, 0, outline="#1565c0", width=3, state="hidden")
+        self.o_target = self.cv.create_oval(c - DOT_R, c - DOT_R, c + DOT_R, c + DOT_R, fill="#c62828", outline="")
+        self.t_gest = self.cv.create_text(0, 0, text="", font=("Segoe UI", 22, "bold"), fill="#c62828")
+        self.t_dot = self.cv.create_text(c, 22, text="", font=("Segoe UI", 13), fill="#455a64", width=CANVAS - 20)
+        self.prompt = tk.Label(M, text="", font=("Segoe UI", 56, "bold"), fg="white", bg="#c62828", pady=30)
+        self.show_mode(self.v_mode.get())
+
+    def _bottom(self):
+        B = ttk.Frame(self.win, padding=(8, 4))
+        B.grid(row=1, column=1, sticky="ew")
+        self.plots = {}
+        for sn in ("acc", "gyro"):
+            cv = tk.Canvas(B, width=380, height=150, bg="white", highlightthickness=1, highlightbackground="#bbb")
+            cv.pack(side="left", padx=4)
+            lines = [cv.create_line(0, 0, 0, 0, fill=col) for col in ("#d32f2f", "#388e3c", "#1976d2")]
+            cv.create_text(6, 4, anchor="nw", text=f"{sn}  x y z  (last 5 s)", fill="#555")
+            self.plots[sn] = (cv, lines, cv.create_text(374, 4, anchor="ne", text="", fill="#555"))
+        info = ttk.Frame(B)
+        info.pack(side="left", fill="both", expand=True, padx=8)
+        self.v_stream, self.v_prog = tk.StringVar(value="○ no session"), tk.StringVar()
+        ttk.Label(info, textvariable=self.v_stream, wraplength=250).pack(anchor="w")
+        ttk.Label(info, textvariable=self.v_prog, font=("Segoe UI", 12, "bold"), wraplength=250).pack(anchor="w", pady=6)
+
+    # --- setup panel -------------------------------------------------------------------------------------
+    def _participants(self):
+        p = os.path.join(self.a.root, "participants.csv")
+        if not os.path.exists(p):
+            return {}
+        with open(p, newline="") as f:
+            return {r["id"]: r for r in csv.DictReader(f)}
+
+    def disp(self, g):
+        return self.gp["display"].get(g, g.replace("_", " "))
+
+    def on_pid(self):
+        new = self.v_pid.get() == NEW
+        if new:
+            self.nf.pack(anchor="w", pady=2, after=self.cb_pid)
+        else:
+            self.nf.pack_forget()
+        ok = not new and LiveDot.for_participant(self.v_pid.get(), self.cal_root) is not None
+        self.cb_live.state(["!disabled"] if ok else ["disabled"])
+        if not ok:
+            self.v_live.set(False)
+        self.v_live_note.set("" if ok else "Calibrate this participant first")
+
+    def refresh_modes(self):
+        p = self.v_posture.get()
+        for m, rb in self.rb_mode.items():
+            rb.state(["!disabled"] if allowed(m, p) else ["disabled"])
+        if not allowed(self.v_mode.get(), p):
+            self.v_mode.set("FREE")
+
+    def lock(self, on):
+        for w in self.setup:
+            w.state(["disabled"] if on else ["!disabled"])
+        for b in (self.b_pause, self.b_end):
+            b.state(["!disabled"] if on else ["disabled"])
+        self.b_redo.state(["disabled"])
+        if not on:
+            self.on_pid()
+            self.refresh_modes()
+
+    def show_mode(self, mode):
+        self.f_text.pack_forget()
+        self.f_dot.pack_forget()
+        (self.f_dot if mode == "DOT" else self.f_text).pack(fill="both", expand=True)
+        if self.phase == "setup":
+            self.text(title=MODE_NAMES[mode], rep="", stat="Tap Start on the watch, then Start here.", big="",
+                      instr="", last="")
+            self.cv.itemconfig(self.t_dot, text="Tap Start on the watch, then Start here.")
+            self.demo.config(image="")
+
+    # --- small helpers -------------------------------------------------------------------------------------
+    def text(self, **kw):
+        for k, val in kw.items():
+            if isinstance(val, tuple):
+                val, fg = val
+                self.lbl[k].config(fg=fg)
+            self.v[k].set(val)
+
+    def note(self, t):  # status line, in whichever main area is showing
+        self.text(stat=t)
+        self.cv.itemconfig(self.t_dot, text=t)
+
+    def beep(self, freq):
+        if self.quiet:
+            return
+        try:
+            import winsound
+            threading.Thread(target=winsound.Beep, args=(freq, 150), daemon=True).start()
+        except ImportError:
+            self.win.bell()
+
+    def set_phase(self, p):
+        self.phase, self.t_phase = p, time.monotonic()
+
+    def show(self, img):
+        from PIL import ImageTk
+        self.photo = ImageTk.PhotoImage(img)
+        self.demo.config(image=self.photo)
+
+    def clip(self, g):
+        """Frames of g's demonstration: demos/<LABEL>.gif if it exists, else hand_demo's drawn hand, else None (text only)."""
+        if os.path.exists(hand_demo.clip_path(g)):
+            if g not in self.s.demo_clips:
+                self.s.demo_clips.append(g)
+            return hand_demo.frames(g, self.wrist)
+        key = hand_demo.demo_label(g)
+        return hand_demo.frames(key, self.wrist) if key else None
+
+    def play(self, el):
+        """Show the clip frame for el seconds into it; True once the clip (plus 0.5 s) is over."""
+        if self.frames and el < self.demo_dur:
+            self.show(self.frames[min(int(el * hand_demo.FPS), len(self.frames) - 1)])
+        return el >= self.demo_dur + 0.5
+
+    # --- session control ---------------------------------------------------------------------------------
+    def start(self):
+        new = self.v_pid.get() == NEW
+        pid = (self.new_pid.get() if new else self.v_pid.get()).strip().upper()
+        if not re.fullmatch(r"P\d+", pid):
+            return self.error("Participant", "Use an anonymous ID like P001 (no names).")
+        meta = ({"wrist": self.v_wrist.get(), "handedness": self.v_hand.get(), "age_band": self.v_age.get()} if new else
+                {k: self.parts[pid].get(k, "") for k in ("wrist", "handedness", "age_band")})
+        ticked = [g for g, v in self.g_vars.items() if v.get()]
+        prompts = [g for g in ticked if g not in self.gp["rest_labels"]]  # FREE / DOT never ask for REST
+        posture = self.v_posture.get()
+        runs = standard_session(posture) if self.v_std.get() else [(self.v_mode.get(), {})]
+        if not ticked or (not prompts and any(m == "FREE" for m, _ in runs)):
+            return self.error("Gestures", "Tick at least one gesture (Free activity needs one that is not REST).")
+        try:
+            minutes = min(max(int(self.v_min.get()), 2), 15)
+        except ValueError:
+            return self.error("Free activity minutes", "Enter a whole number from 2 to 15.")
+        self.job = {"pid": pid, "meta": meta, "ticked": ticked, "prompts": prompts, "posture": posture,
+                    "minutes": minutes, "live": self.v_live.get()}
+        self.wrist = meta.get("wrist") or "left"
+        self.queue = list(runs)
+        self.lock(True)
+        self.next_session()
+
+    def error(self, title, msg):
+        print("ERROR", title, msg, flush=True)
+        if self.quiet:
+            self.win.after(0, self.win.destroy)
+        else:
+            messagebox.showerror(title, msg)
+
+    def next_session(self):
+        mode, over = self.queue.pop(0)
+        j, k = self.job, self.k
+        proto = load_studio(os.path.join(REPO, "protocols", PROTOS[mode]))
+        rng = random.Random()
+        plan = (reps_plan(proto, j["ticked"]) if mode == "REPS" else
+                free_plan(proto, j["posture"], j["prompts"], over.get("minutes", j["minutes"]), rng) if mode == "FREE" else
+                dot_plan(proto, j["prompts"], rng, CANVAS))
+        if k != 1:
+            plan = [{**i, "duration_s": max(i["duration_s"] * k, MIN_S),
+                     **({"prompt_at_s": i["prompt_at_s"] * k} if "prompt_at_s" in i else {})} for i in plan]
+        live = LiveDot.for_participant(j["pid"], self.cal_root) if mode == "DOT" and j["live"] else None
+        try:
+            self.s = StudioSession(self.a.root, j["pid"], j["meta"], mode, j["posture"], plan, proto,
+                                   watch_ip=self.v_ip.get().strip() or None, port=self.a.port, ctrl_port=self.a.ctrl_port,
+                                   live=live, gestures_ticked=j["ticked"])
+        except OSError as e:
+            self.queue = []
+            self.lock(False)
+            return self.error("Network", f"Could not open the UDP port: {e}\nIs receiver.py or another collector running?")
+        self.mode, self.blk, self.it, self.paused, self.frames = mode, None, None, False, None
+        self.last_g = self.announced = self.redone = self.act = None
+        self.retries, self.force_intro, self.prompted, self.span_end, self.prompt_until = 0, False, False, 0.0, 0.0
+        self.live_xy, self.live_t, self.t_start = [0.0, 0.0], time.monotonic(), time.monotonic()
+        self.b_pause.config(text="Pause")
+        self.show_mode(mode)
+        self.text(title=MODE_NAMES[mode], rep="", stat="", big="", instr="", last="")
+        self.demo.config(image="")
+        print("STUDIO", mode, self.s.dir, flush=True)
+        if mode == "FREE" and j["posture"] == "WALKING":
+            self.clip_q = list(j["prompts"])
+            self.next_clip()
+        else:
+            self.set_phase("wait")
+
+    def toggle_pause(self):
+        self.paused = not self.paused
+        self.b_pause.config(text="Resume" if self.paused else "Pause")
+
+    def redo(self):
+        s = self.s
+        b = s.blocks[-1]
+        s.retry_last_rep()
+        self.retries += 1
+        self.redone = b["block_id"]
+        self.text(last=f"{self.disp(b['gesture'])} rep {b['rep']} will be redone")
+
+    def finish(self, early):
+        s = self.s
+        if self.blk:
+            s.end_block(self.blk, completed=False)
+            self.blk = None
+        self.prompt.place_forget()
+        self.note("Saving…")
+        self.win.update()
+        report = s.close(ended_early=early, extra={"time_scale": self.k} if self.k != 1 else None)
+        self.s, self.phase = None, "setup"
+        print("SESSION", s.dir, json.dumps({k: v for k, v in report.items() if k != "blocks"}), flush=True)
+        if not self.quiet:
+            bad = [b for b in report["blocks"] if b["quality"] != "OK"]
+            messagebox.showinfo("Session summary", (
+                f"Saved to {s.dir}\n\nBlocks: {report['blocks_recorded']} recorded of {report['blocks_planned']} planned\n"
+                f"OK {report['blocks_ok']}   WARN {report['blocks_warn']}   FAIL {report['blocks_fail']}"
+                + ("\n\nSIMULATED watch - not real data" if report["simulated"] else "")
+                + ("\n\nNot OK:\n" + "\n".join(f"  block {b['block_id']} {b['label']}: {b['quality']} - {b['notes']}"
+                                               for b in bad[:12]) if bad else "")))
+        if early:
+            self.queue = []
+        if self.queue:
+            return self.next_session()
+        self.parts = self._participants()
+        self.cb_pid.config(values=list(self.parts) + [NEW])
+        self.v_pid.set(self.job["pid"])
+        self.new_pid.set(next_participant_id(self.a.root)[0])
+        self.lock(False)
+        self.show_mode(self.v_mode.get())
+        if self.a.autostart:
+            self.win.destroy()
+
+    def end_early(self):
+        if self.s and (self.quiet or messagebox.askyesno("End session", "End now? Recorded blocks are kept; "
+                                                                         "the current block is marked incomplete.")):
+            self.finish(True)
+
+    def on_close(self):
+        if self.s:
+            self.end_early()
+        else:
+            self.win.destroy()
+
+    # --- the loop (about 60 Hz) ----------------------------------------------------------------------------
+    def tick(self):
+        try:
+            self._tick()
+        finally:
+            try:
+                self.win.after(16, self.tick)
+            except tk.TclError:  # window destroyed
+                pass
+
+    def _tick(self):
+        s = self.s
+        if not s:
+            self.light.itemconfig(self.light_dot, fill="#9e9e9e")
+            return
+        ok, stats = s.watch_status()
+        self.light.itemconfig(self.light_dot, fill="#2e7d32" if ok else "#c62828")
+        if ok and s.rx.watch and not s.rx.watch.startswith("127.") and not getattr(self, "ip_saved", False):
+            with open(self.ip_file, "w") as f:  # remembered for next time (broadcast discovery can be blocked by routers)
+                f.write(s.rx.watch)
+            self.ip_saved = True
+        el = (time.monotonic() - self.t_phase) / self.k  # screen timings (clips, countdown) follow --scale
+        getattr(self, "step_" + self.mode.lower())(s, ok, el)
+        if self.s is not s:  # the session finished in this step
+            return
+        if self.mode == "REPS":
+            last = s.blocks[-1] if s.blocks else None
+            can = last and last["kind"] == "ACTIVE" and self.phase != "active" and self.redone != last["block_id"]
+            self.b_redo.state(["!disabled"] if can else ["disabled"])
+        self.ticks += 1
+        if self.ticks % 6 == 0:
+            hz = self.draw_plots(s)
+            src = (s.rx.watch or "?") + ("  (SIMULATED - not real data)" if (s.rx.watch or "").startswith("127.") else "")
+            self.v_stream.set(f"{'● streaming from' if ok else '○ NO DATA from'} {src}\n"
+                              f"acc {hz['acc']} Hz   gyro {hz['gyro']} Hz\n{stats}")
+            self.v_prog.set(f"{s.pid} / {s.session}  {MODE_NAMES[self.mode]}  {self.job['posture'].lower()}\n"
+                            + self.progress(s) + f"   elapsed {mmss(time.monotonic() - self.t_start)}")
+        self.maybe_shot()
+
+    def draw_plots(self, s):
+        pts, t = s.recent(5), now_ns()
+        for sn, (cv, lines, rng) in self.plots.items():
+            sp = [p for p in pts if p[1] == sn]
+            if len(sp) < 2:
+                continue
+            W, H = int(cv["width"]), int(cv["height"])
+            vals = [v for p in sp for v in p[2:5]]
+            lo, hi = min(vals), max(vals)
+            span = (hi - lo) or 1.0
+            for i, ln in enumerate(lines):
+                cv.coords(ln, *[c for p in sp for c in ((p[0] - t) / 5e9 * W + W, H - 6 - (p[2 + i] - lo) / span * (H - 28))])
+            cv.itemconfig(rng, text=f"{lo:+.1f} … {hi:+.1f}")
+        return {sn: sum(1 for p in pts if p[1] == sn and p[0] >= t - 1e9) for sn in ("acc", "gyro")}
+
+    def progress(self, s):
+        if self.mode == "REPS":
+            done = sum(b["kind"] == "ACTIVE" for b in s.blocks) - self.retries
+            return f"reps {done} / {len(self.job['ticked']) * s.proto['reps']}"
+        if self.mode == "FREE":
+            return f"recorded {mmss(sum(b['end_laptop_ns'] - b['start_laptop_ns'] for b in s.blocks) / 1e9)} / " \
+                   f"{mmss(sum(i['duration_s'] for i in s.plan))}"
+        return f"trial {min(len(s.blocks) // 4 + 1, len(s.plan) // 4)} / {len(s.plan) // 4}"
+
+    def shot_ready(self):  # --shot: the moment worth a screenshot in each mode
+        return self.s and ((self.mode == "REPS" and self.phase == "active" and self.it["rep"] >= 2)
+                           or (self.mode == "FREE" and time.monotonic() < self.prompt_until)
+                           or (self.mode == "DOT" and self.cv.itemcget(self.t_gest, "text")))
+
+    def maybe_shot(self):
+        if self.a.shot and not self.shot_done and self.shot_ready():
+            self.shot_done = True
+            self.win.state("normal")  # a process started without a console can open minimized; PrintWindow needs it shown
+            self.win.after(150, self.grab)
+
+    def grab(self):
+        """Window-only capture (Win32 PrintWindow): never picks up whatever else is on the screen."""
+        if not self.shot_ready():  # the moment passed while the window was being restored: wait for the next one
+            self.shot_done = False
+            return
+        import ctypes
+        from ctypes import wintypes
+        from PIL import Image
+        u, g = ctypes.windll.user32, ctypes.windll.gdi32
+        hwnd = int(self.win.wm_frame(), 16)
+        r = wintypes.RECT()
+        u.GetWindowRect(hwnd, ctypes.byref(r))
+        W, H = r.right - r.left, r.bottom - r.top
+        hdc = u.GetWindowDC(hwnd)
+        mdc, bmp = g.CreateCompatibleDC(hdc), g.CreateCompatibleBitmap(hdc, W, H)
+        g.SelectObject(mdc, bmp)
+        u.PrintWindow(hwnd, mdc, 2)  # PW_RENDERFULLCONTENT
+        hdr = (ctypes.c_uint32 * 10)(40, W, -H, 1 | 32 << 16, 0, 0, 0, 0, 0, 0)  # BITMAPINFOHEADER, top-down, 32 bpp
+        buf = ctypes.create_string_buffer(W * H * 4)
+        g.GetDIBits(mdc, bmp, 0, H, buf, hdr, 0)
+        for h in (bmp, mdc):
+            g.DeleteObject(h)
+        u.ReleaseDC(hwnd, hdc)
+        Image.frombuffer("RGB", (W, H), buf, "raw", "BGRX", 0, 1).save(self.a.shot)
+        print("SHOT", self.a.shot, flush=True)
+
+    # --- REPS: name -> clip (demo items) -> 3-2-1 -> GO -> RESET, as in docs/GESTURE_PROTOCOL.md ---------------------
+    def header(self, g, r, mark=""):
+        self.text(title=f"CURRENT GESTURE: {self.disp(g)}", rep=f"rep {r}/{self.s.proto['reps']}{mark}")
+
+    def r_intro(self, s, it):
+        g = it["gesture"]
+        self.it = it
+        self.header(g, it["rep"])
+        self.frames = self.clip(g) if it.get("demo") else None
+        self.demo_dur = len(self.frames) / hand_demo.FPS if self.frames else 0.0
+        if not self.frames:
+            self.demo.config(image="")
+        self.text(stat=("DEMONSTRATION" if self.frames else "GET READY", "#1565c0"), big=("watch" if self.frames else "", "#1565c0"),
+                  instr=s.proto["instructions"].get(g, f"Perform {self.disp(g)}."))
+        s.mark("start", "transition", len(s.blocks) + 1, g)
+        self.set_phase("demo")
+
+    def r_begin(self, s, it):
+        self.it, self.blk = it, s.begin_block()
+        if it["kind"] == "RESET":
+            self.text(stat=("RESET – RETURN TO STARTING POSITION", "#e65100"), big=("RESET", "#e65100"))
+            self.set_phase("reset")
+        else:
+            rest = it["gesture"] in s.proto["rest_labels"]
+            self.text(stat=(f"GO – {'STAY RELAXED AND STILL' if rest else 'PERFORM ' + self.disp(it['gesture'])}", "#c62828"),
+                      big=("GO!", "#c62828"))
+            self.beep(1000)
+            self.set_phase("active")
+
+    def r_end(self, s):
+        b = self.blk
+        s.end_block(b)
+        self.blk = None
+        if b["kind"] == "ACTIVE":
+            self.last_g = b["gesture"]
+            expected = (b["end_laptop_ns"] - b["start_laptop_ns"]) / 1e9 * 100
+            got = min(s.live["acc"], s.live["gyro"])
+            if s.needs_retry(b):  # watch data missing: the same rep again (the attempt stays, marked by quality)
+                s.retry_last_rep()
+                self.retries += 1
+                self.redone = b["block_id"]
+                self.text(last=f"{self.disp(b['gesture'])} rep {b['rep']}: only {got}/{expected:.0f} samples from the watch "
+                               "- this rep will be repeated")
+            else:
+                self.text(last=f"{self.disp(b['gesture'])} rep {b['rep']}/{s.proto['reps']} saved (~{got} samples per sensor)")
+        nxt = s.next_item()
+        if nxt and nxt["kind"] == "RESET":  # RESET starts right away
+            self.header(nxt["gesture"], nxt["rep"], "  ✓")
+            return self.r_begin(s, nxt)
+        self.set_phase("wait")
+
+    def step_reps(self, s, ok, el):
+        ph, it, P = self.phase, s.next_item(), s.proto
+        if ph == "wait":
+            last = self.last_g
+            if last and (it is None or it["gesture"] != last) and self.announced != last:
+                self.header(last, P["reps"], "  ✓")
+                self.text(stat=(f"{self.disp(last)} COMPLETED – {P['reps']}/{P['reps']}", "#2e7d32"), big=("✓", "#2e7d32"))
+                self.announced = last
+                return self.set_phase("completed")
+            if it is None:
+                return self.finish(False)
+            if not ok:
+                self.text(stat=("WAITING FOR WATCH", "#9e9e9e"), big="",
+                          instr="Open Gesture Capture on the watch and tap Start. If it never connects, end the session, "
+                                "enter the watch's IP (Settings > Connections > Wi-Fi) and start again.")
+                self.force_intro = True
+            elif it["kind"] == "RESET":
+                self.header(it["gesture"], it["rep"], "  ✓")
+                self.r_begin(s, it)
+            elif self.paused:
+                self.text(stat=("PAUSED – click Resume", "#9e9e9e"), big="")
+                self.force_intro = True
+            elif it.get("demo") or it["gesture"] in P["rest_labels"] or self.force_intro:
+                self.force_intro = False
+                self.r_intro(s, it)
+            else:
+                self.header(it["gesture"], it["rep"])
+                self.r_begin(s, it)
+        elif ph == "demo" and self.play(el):
+            self.count = int(P["countdown_s"])
+            self.text(stat=("COUNTDOWN 3, 2, 1", "#1565c0"), big=(str(self.count), "#1565c0"))
+            self.beep(600)
+            self.set_phase("count")
+        elif ph == "count" and el >= 1.0:
+            self.count -= 1
+            self.t_phase += self.k
+            if self.count > 0:
+                self.text(big=str(self.count))
+                self.beep(600)
+            elif not ok:
+                self.force_intro = True
+                self.set_phase("wait")
+            else:
+                s.mark("end", "transition", len(s.blocks) + 1, it["gesture"])
+                self.header(it["gesture"], it["rep"])
+                self.r_begin(s, it)
+        elif ph in ("active", "reset"):
+            b = self.blk
+            dur = (b["end_laptop_ns"] - b["start_laptop_ns"]) / 1e9
+            left = (b["end_laptop_ns"] - now_ns()) / 1e9
+            self.bar["value"] = min(1000, (1 - left / dur) * 1000)
+            if ph == "active" and left < dur - 0.6 * self.k:
+                self.text(big=f"{max(0.0, left):.1f} s")
+            if left <= 0:
+                self.r_end(s)
+        elif ph == "completed" and el >= P["completed_s"]:
+            self.set_phase("wait")
+
+    # --- FREE and DOT: blocks back to back on their own clock ---------------------------------------------------
+    def pause_point(self, it):  # FREE pauses between any two blocks, DOT only before a trial (centre hold)
+        return self.mode == "FREE" or (it["kind"] == "DOT_HOLD" and not any(it["from_xy"]))
+
+    def wait_or_begin(self, s, ok):
+        it = s.next_item()
+        if it is None:
+            return self.finish(False)
+        if not ok:
+            self.note("WAITING FOR WATCH – tap Start on the watch")
+        elif self.paused:
+            self.note("PAUSED – click Resume")
+        else:
+            self.begin(s, it)
+
+    def advance(self, s):
+        s.end_block(self.blk)
+        self.blk = None
+        nxt = s.next_item()
+        if nxt and not (self.paused and self.pause_point(nxt)):
+            self.begin(s, nxt)  # no gap: the next block starts at the same instant
+        else:
+            self.set_phase("wait")
+
+    def begin(self, s, it):
+        i = len(s.blocks)
+        self.it, self.blk, self.prompted = it, s.begin_block(), False
+        if self.mode == "FREE" and it["kind"] == "FREE" and it["label"] != self.act:
+            self.act, dur = it["label"], 0.0
+            for j in s.plan[i:]:  # the activity runs on through its PROMPTED split
+                if j["kind"] != "PROMPTED" and j["label"] != self.act:
+                    break
+                dur += j["duration_s"]
+            self.span_end, self.span_len = time.monotonic() + dur, dur
+            self.text(title="FREE ACTIVITY", big=(self.act[len("FREE_"):].replace("_", " "), "#1565c0"),
+                      stat="", instr="Keep doing this naturally until it changes. "
+                                     "When a prompt appears, do that gesture once, then carry on.")
+        if self.mode == "DOT" and it["kind"] == "DOT_HOLD":
+            self.live_xy = list(it["from_xy"])  # the live dot recentres on the target at every hold
+        self.set_phase("block")
+
+    def next_clip(self):  # walking FREE: every gesture that may be prompted, shown once before recording starts
+        if not self.clip_q:
+            self.demo.config(image="")
+            return self.set_phase("wait")
+        g = self.clip_q.pop(0)
+        self.frames = self.clip(g)
+        self.demo_dur = len(self.frames) / hand_demo.FPS if self.frames else 2.5
+        if not self.frames:
+            self.demo.config(image="")
+        self.text(title="BEFORE WE START: THE GESTURES YOU MAY BE ASKED FOR", big=(self.disp(g), "#1565c0"),
+                  instr=self.gp["instructions"].get(g, ""), stat="")
+        self.set_phase("clips")
+
+    def step_free(self, s, ok, el):
+        if self.phase == "clips":
+            if self.play(el):
+                self.next_clip()
+            return
+        if self.phase == "wait":
+            return self.wait_or_begin(s, ok)
+        b, it = self.blk, self.it
+        rel = (now_ns() - b["start_laptop_ns"]) / 1e9
+        if "prompt_at_s" in it and not self.prompted and rel >= it["prompt_at_s"]:
+            s.prompt(b)
+            self.beep(1000)
+            self.prompted = True
+            self.prompt_until = time.monotonic() + PROMPT_S * self.k
+            self.prompt.config(text=f"DO {self.disp(it['gesture'])} NOW")
+            self.prompt.place(relx=0, rely=0.48, relwidth=1)
+        if time.monotonic() >= self.prompt_until:
+            self.prompt.place_forget()
+        left = self.span_end - time.monotonic()
+        self.text(rep=f"{mmss(left + 0.999)} left")
+        self.bar["value"] = min(1000, (1 - left / self.span_len) * 1000)
+        if now_ns() >= b["end_laptop_ns"]:
+            self.advance(s)
+
+    def step_dot(self, s, ok, el):
+        if self.phase == "wait":
+            return self.wait_or_begin(s, ok)
+        b, it, t = self.blk, self.it, now_ns()
+        rel = (t - b["start_laptop_ns"]) / 1e9
+        x, y, vx, vy = target_state(it, rel)
+        s.log_target(t, x, y, vx, vy, it["kind"])
+        c = CANVAS / 2
+        self.cv.coords(self.o_target, c + x - DOT_R, c + y - DOT_R, c + x + DOT_R, c + y + DOT_R)
+        ask = "prompt_at_s" in it and rel >= it["prompt_at_s"]
+        if ask and not self.prompted:
+            s.prompt(b)
+            self.beep(1000)
+            self.prompted = True
+        side = 1 if x <= 0 else -1  # name on the side of the dot facing the centre, so it never leaves the canvas
+        self.cv.itemconfig(self.t_gest, text=self.disp(it["gesture"]) if ask else "", anchor="w" if side > 0 else "e")
+        self.cv.coords(self.t_gest, c + x + side * (DOT_R + 10), c + y)
+        tip = {"DOT_HOLD": "HOLD – keep your hand still", "DOT": "MOVE – follow the red dot with your forearm",
+               "DOT_RETURN": "RETURN – back to the centre, slowly"}[it["kind"]]
+        if self.job["live"] and s.live_dot is None:
+            tip += "   (your dot stopped: see live_dot_error)"
+        self.cv.itemconfig(self.t_dot, text=tip + ("   – PAUSING after this trial" if self.paused else ""))
+        dot = s.live_dot if self.job["live"] else None
+        now = time.monotonic()
+        dt, self.live_t = min(now - self.live_t, 0.1), now
+        if dot is None:
+            self.cv.itemconfig(self.o_live, state="hidden")
+        else:
+            lvx, lvy = dot.screen_velocity()
+            lim = c - LIVE_R
+            self.live_xy = [min(max(self.live_xy[0] + lvx * dt, -lim), lim), min(max(self.live_xy[1] + lvy * dt, -lim), lim)]
+            lx, ly = c + self.live_xy[0], c + self.live_xy[1]
+            self.cv.coords(self.o_live, lx - LIVE_R, ly - LIVE_R, lx + LIVE_R, ly + LIVE_R)
+            self.cv.itemconfig(self.o_live, state="normal")
+        if t >= b["end_laptop_ns"]:
+            self.advance(s)
+
+
+def gui(a):
+    try:  # 1 ms timer resolution, so after(16) really runs at ~60 Hz (Windows default is 15.6 ms steps: ~40 Hz)
+        import ctypes
+        ctypes.windll.winmm.timeBeginPeriod(1)
+    except (AttributeError, OSError):
+        pass
+    win = tk.Tk()
+    App(win, a)
+    win.mainloop()
