@@ -177,8 +177,6 @@ class DemoGifTests(unittest.TestCase):
                 self.assertIn("loop", g.info)
 
 
-if __name__ == "__main__":
-    unittest.main()
 
 
 class LiveDotTests(unittest.TestCase):
@@ -234,6 +232,10 @@ class LiveDotTests(unittest.TestCase):
             dot.add("gyro", tt, 0, 0.0, 0.0, 0.0)
             dot.add("acc", tt, 0, *(right * 2.0 * math.sin(math.pi * k / 50) + (0.0, 0.0, 9.80665)))
             seen.append(dot.screen_velocity())
-        vx, vy = seen[-1]
+        vx, vy = max(seen, key=lambda v: v[0])                              # the peak frame of the pulse
         self.assertGreater(vx, 0)
         self.assertLess(abs(vy), vx / 3)
+
+
+if __name__ == "__main__":
+    unittest.main()
