@@ -34,9 +34,12 @@ def load_studio(path):
     with open(path, encoding="utf-8") as f:
         p = json.load(f)
     if "gestures" in p:  # reps file: load_protocol checks the reps keys and the sequence labels
-        _labels(path, p["gestures"] + p.setdefault("spares", []))
-        assert all(g in p["gestures"] + p["spares"] for g in p.get("sequence", [])), f"{path}: sequence not in gestures/spares"
-        return load_protocol(path)
+        spares = p.get("spares", [])
+        _labels(path, p["gestures"] + spares)
+        assert all(g in p["gestures"] + spares for g in p.get("sequence", [])), f"{path}: sequence not in gestures/spares"
+        q = load_protocol(path)
+        q.setdefault("spares", [])
+        return q
     if "activities" in p:
         for k in ("minutes", "activity_s", "prompt_every_s", "edge_s", "prompt_pre_s", "prompt_post_s"):
             assert k in p, f"{path}: missing '{k}'"
@@ -70,6 +73,7 @@ def _item(label, kind, gesture, dur, **kw):
 
 
 def free_plan(proto, posture, gestures, minutes, rng):
+    assert gestures, "free_plan needs at least one ticked gesture"
     total = minutes * 60.0
     lo, hi = proto["activity_s"]
     acts = list(proto["activities"][posture])
@@ -81,6 +85,8 @@ def free_plan(proto, posture, gestures, minutes, rng):
             if spans and len(acts) > 1 and order[0] == spans[-1][0]:
                 order.append(order.pop(0))  # no same activity twice in a row (spans would merge)
         L = min(rng.uniform(lo, hi), total - t)
+        if total - t - L < lo - 1e-9:  # remainder too short to be an activity: absorb it (this span may exceed hi)
+            L = total - t
         spans.append((order.pop(0), t, L))
         t += L
     edge, pre, post = proto["edge_s"], proto["prompt_pre_s"], proto["prompt_post_s"]

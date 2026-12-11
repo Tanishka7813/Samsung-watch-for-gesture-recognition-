@@ -69,6 +69,35 @@ class StudioPlanTests(unittest.TestCase):
         self.assertGreaterEqual(sum(i["kind"] == "PROMPTED" for i in plan), 1)
         self.assertAlmostEqual(sum(i["duration_s"] for i in plan), 120, delta=0.01)
 
+    def test_free_plan_many_seeds(self):
+        proto = sp.load_studio(P("studio_free.json"))
+        for posture in ("SITTING", "STANDING", "WALKING"):
+            for minutes in (2, 3, 5, 7.3, 15):
+                for seed in range(20):
+                    plan = sp.free_plan(proto, posture, ["REST", "FLICK_UP"], minutes, random.Random(seed))
+                    self.assertAlmostEqual(sum(i["duration_s"] for i in plan), minutes * 60, delta=0.01)
+                    self.assertGreaterEqual(sum(i["kind"] == "PROMPTED" for i in plan), 1)
+                    t, spans = 0.0, []  # [label, start, end, prompt blocks]
+                    for i in plan:
+                        if i["kind"] == "FREE":
+                            if not spans or spans[-1][0] != i["label"] or spans[-1][2] != t:
+                                spans.append([i["label"], t, t, []])
+                            spans[-1][2] = t + i["duration_s"]
+                        else:
+                            spans[-1][3].append((t, t + i["duration_s"]))
+                            spans[-1][2] = t + i["duration_s"]
+                        t += i["duration_s"]
+                    for lab, s, e, prompts in spans:
+                        self.assertGreaterEqual(e - s, 30 - 1e-6, (posture, minutes, seed, lab))
+                        for ps, pe in prompts:
+                            self.assertGreaterEqual(ps - s, 10 - 1e-6)
+                            self.assertGreaterEqual(e - pe, 10 - 1e-6)
+
+    def test_free_plan_needs_gestures(self):
+        proto = sp.load_studio(P("studio_free.json"))
+        with self.assertRaises(AssertionError):
+            sp.free_plan(proto, "SITTING", [], 5, random.Random(1))
+
     def test_dot_plan(self):
         proto = sp.load_studio(P("studio_dot.json"))
         gs = ["DOUBLE_PINCH", "FLICK_UP"]
