@@ -7,7 +7,7 @@
 
 StudioSession adds to BlockSession: the dot's target path (raw/target.csv), prompt events, and the live dot feed.
 """
-import argparse, csv, json, os, random, socket, subprocess, sys, threading, time
+import argparse, csv, json, os, random, socket, subprocess, sys, tempfile, threading, time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from block_session import BlockSession, REPO  # noqa: E402
@@ -68,7 +68,6 @@ class StudioSession(BlockSession):
 
 # --- self-test (simulated watch, time-compressed) -------------------------------------------------------------
 def selftest():
-    import tempfile
     import fake_watch
 
     K = 0.05  # time compression; each block keeps at least MIN_S so the watch still delivers samples
@@ -209,11 +208,12 @@ def parser():
     ap = argparse.ArgumentParser()
     ap.add_argument("--selftest", action="store_true")
     ap.add_argument("--watch", help="watch IP (default: broadcast discovery)")
-    ap.add_argument("--root", default=os.path.join(REPO, "data", "participants"), help="participants folder")
+    ap.add_argument("--root", help="participants folder (default data/participants; with --autostart a new temp folder)")
     ap.add_argument("--autostart", choices=MODES, help="dev: start one session of this mode, exit when it finishes")
     ap.add_argument("--posture", choices=POSTURES, default="SITTING", help="with --autostart")
     ap.add_argument("--pid", help="with --autostart (default: a new participant)")
     ap.add_argument("--scale", type=float, default=1.0, help="with --autostart: multiply all durations, e.g. 0.1")
+    ap.add_argument("--end-early", type=float, help=argparse.SUPPRESS)  # with --autostart: click End early after this many s
     ap.add_argument("--shot", help=argparse.SUPPRESS)  # with --autostart: screenshot of the window mid-session
     ap.add_argument("--cal-root", help=argparse.SUPPRESS)  # calibration profiles folder (tests)
     ap.add_argument("--port", type=int, default=DATA_PORT, help=argparse.SUPPRESS)
@@ -226,6 +226,10 @@ if __name__ == "__main__":
     a = ap.parse_args()
     if a.autostart and not allowed(a.autostart, a.posture):
         ap.error(f"{a.autostart} is not allowed while {a.posture}")
+    if a.root is None:  # dev runs (--autostart) never write simulated sessions into data/participants
+        a.root = tempfile.mkdtemp(prefix="studio_") if a.autostart else os.path.join(REPO, "data", "participants")
+        if a.autostart:
+            print("autostart root:", a.root, flush=True)
     if a.selftest:
         selftest()
     else:

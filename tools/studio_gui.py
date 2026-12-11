@@ -56,6 +56,8 @@ class App:
             if a.pid:
                 (self.v_pid if a.pid in self.parts else self.new_pid).set(a.pid)
             win.after(300, self.start)
+            if a.end_early:
+                win.after(int(a.end_early * 1000), self.end_early)
         self.tick()
 
     # --- layout ------------------------------------------------------------------------------------------
@@ -293,7 +295,7 @@ class App:
     def start(self):
         new = self.v_pid.get() == NEW
         pid = (self.new_pid.get() if new else self.v_pid.get()).strip().upper()
-        if not re.fullmatch(r"P\d+", pid):
+        if not re.fullmatch(r"P\d{3}", pid):
             return self.error("Participant", "Use an anonymous ID like P001 (no names).")
         meta = ({"wrist": self.v_wrist.get(), "handedness": self.v_hand.get(), "age_band": self.v_age.get()} if new else
                 {k: self.parts[pid].get(k, "") for k in ("wrist", "handedness", "age_band")})
@@ -369,15 +371,17 @@ class App:
         self.text(last=f"{self.disp(b['gesture'])} rep {b['rep']} will be redone")
 
     def finish(self, early):
-        s = self.s
+        s, self.s = self.s, None  # detach first: ticks and clicks seen from here on find no session (no re-entry)
+        if s is None:
+            return
+        self.phase = "setup"
         if self.blk:
             s.end_block(self.blk, completed=False)
             self.blk = None
         self.prompt.place_forget()
         self.note("Saving…")
-        self.win.update()
+        self.win.update_idletasks()  # redraw only: no events (ticks, clicks) run while the session closes
         report = s.close(ended_early=early, extra={"time_scale": self.k} if self.k != 1 else None)
-        self.s, self.phase = None, "setup"
         print("SESSION", s.dir, json.dumps({k: v for k, v in report.items() if k != "blocks"}), flush=True)
         if not self.quiet:
             bad = [b for b in report["blocks"] if b["quality"] != "OK"]
@@ -739,9 +743,14 @@ class App:
 def gui(a):
     try:  # 1 ms timer resolution, so after(16) really runs at ~60 Hz (Windows default is 15.6 ms steps: ~40 Hz)
         import ctypes
-        ctypes.windll.winmm.timeBeginPeriod(1)
+        winmm = ctypes.windll.winmm
+        winmm.timeBeginPeriod(1)
     except (AttributeError, OSError):
-        pass
-    win = tk.Tk()
-    App(win, a)
-    win.mainloop()
+        winmm = None
+    try:
+        win = tk.Tk()
+        App(win, a)
+        win.mainloop()
+    finally:
+        if winmm:
+            winmm.timeEndPeriod(1)

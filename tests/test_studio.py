@@ -290,36 +290,67 @@ class StudioGuiTests(unittest.TestCase):
             self.assertEqual(app.cb_live.instate(["!disabled"]), enabled, pid)
             self.assertEqual(app.v_live_note.get(), "" if enabled else "Calibrate this participant first", pid)
 
-    def test_end_early_mid_dot_writes_ended_early(self):
-        import csv, socket, threading, time
+    def _start(self, mode, until, *extra):
+        """Start a session against an in-process fake watch; pump the Tk loop until until(app) holds."""
+        import socket, threading, time
         import fake_watch
         wsock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
         wsock.bind(("127.0.0.1", 0))
         stop = threading.Event()
         threading.Thread(target=fake_watch.run, args=(stop, wsock), daemon=True).start()
         self.addCleanup(lambda: (stop.set(), time.sleep(0.05), wsock.close()))
-        app = self._app("--port", "0", "--ctrl-port", str(wsock.getsockname()[1]))
+        app = self._app("--port", "0", "--ctrl-port", str(wsock.getsockname()[1]), *extra)
         app.v_pid.set("P001")
-        app.v_mode.set("DOT")
-        app.v_live.set(True)
+        app.v_mode.set(mode)
+        app.v_live.set(mode == "DOT")
         app.start()
-        s, t0 = app.s, time.time()
-        while not (s.blocks and app.blk):  # inside the first move, mid-trial
-            self.assertLess(time.time() - t0, 30, "the dot session never got past its first hold")
+        t0 = time.time()
+        while not until(app):
+            self.assertLess(time.time() - t0, 30, f"{mode} never reached the wanted state")
             self.win.update()
             time.sleep(0.005)
+        return app, app.s
+
+    def _end_early_twice(self, app, s):
+        """End early twice; while the session closes, also click End early again and let due ticks run."""
+        closes, orig = [], s.close
+
+        def close(*a, **kw):
+            closes.append(1)
+            app.end_early()   # a queued second click
+            self.win.update()  # due ticks and clicks run now: they must find no session
+            return orig(*a, **kw)
+        s.close = close
         app.end_early()
+        app.end_early()
+        self.assertEqual(len(closes), 1)
+        self.assertIsNone(app.s)
+        self.assertTrue(app.b_start.instate(["!disabled"]))
+
         def read(*p):
             with open(os.path.join(s.dir, *p)) as f:
                 return f.read()
-        meta = json.loads(read("metadata", "session_metadata.json"))
+        import csv
+        ev = list(csv.DictReader(read("raw", "events.csv").splitlines()))
+        starts = [e["block_id"] for e in ev if e["phase"] == "block" and e["event"] == "start"]
+        ends = [e["block_id"] for e in ev if e["phase"] == "block" and e["event"] == "end"]
+        self.assertEqual(starts, ends)
+        blocks = list(csv.DictReader(read("metadata", "blocks.csv").splitlines()))
+        self.assertEqual([b["block_id"] for b in blocks], starts)
+        return json.loads(read("metadata", "session_metadata.json")), blocks, read
+
+    def test_end_early_mid_dot_writes_ended_early(self):
+        app, s = self._start("DOT", lambda app: app.s.blocks and app.blk)  # inside the first move, mid-trial
+        meta, blocks, read = self._end_early_twice(app, s)
         self.assertEqual((meta["status"], meta["mode"], meta["simulated"], meta["live_dot_shown"]),
                          ("ended_early", "DOT", True, True))
-        blocks = list(csv.DictReader(read("metadata", "blocks.csv").splitlines()))
         self.assertEqual([(b["kind"], b["completed"]) for b in blocks], [("DOT_HOLD", "1"), ("DOT", "0")])
         self.assertGreater(len(read("raw", "target.csv").splitlines()), 10)
-        self.assertIsNone(app.s)
-        self.assertTrue(app.b_start.instate(["!disabled"]))
+
+    def test_end_early_during_reps_countdown(self):
+        app, s = self._start("REPS", lambda app: app.phase == "count", "--scale", "0.2")
+        meta, blocks, _ = self._end_early_twice(app, s)
+        self.assertEqual((meta["status"], meta["mode"], blocks), ("ended_early", "REPS", []))
 
 
 if __name__ == "__main__":
