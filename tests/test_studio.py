@@ -179,3 +179,61 @@ class DemoGifTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class LiveDotTests(unittest.TestCase):
+    _prof = None
+
+    @classmethod
+    def _profile(cls):
+        """A valid version-2 profile from a synthetic session with the watch axes equal to the body axes."""
+        if cls._prof is None:
+            sys.path.insert(0, REPO)
+            from control import calibration as cal
+            from tests.test_control import Step4CalibrationTests as T
+            t = T("test_restrap_needs_recalibration_and_direction_check")
+            cls._prof = cal.calibrate(t._session((1.0, 0.0, 0.0, 0.0)).samples, "P001")
+        return cls._prof
+
+    def _dot(self):
+        from control import calibration as cal
+        import studio_live
+        root = tempfile.mkdtemp()
+        cal.save_profile(self._profile(), root)
+        return studio_live.LiveDot.for_participant("P001", root)
+
+    @staticmethod
+    def _feed(dot, seconds, acc, t0=0):
+        n = int(seconds * 100)
+        for k in range(n):
+            t = t0 + k * 10_000_000
+            a = acc(k / 100)
+            dot.add("gyro", t, 0, 0.0, 0.0, 0.0)
+            dot.add("acc", t, 0, *a)
+        return t0 + n * 10_000_000
+
+    def test_livedot_requires_profile(self):
+        sys.path.insert(0, REPO)
+        import studio_live
+        self.assertIsNone(studio_live.LiveDot.for_participant("P999", tempfile.mkdtemp()))
+
+    def test_livedot_still_is_zero(self):
+        dot = self._dot()
+        self._feed(dot, 3.0, lambda t: (1.13, -1.13, 9.69))
+        self.assertEqual(dot.screen_velocity(), (0.0, 0.0))
+
+    def test_livedot_right_push(self):
+        import numpy as np
+        dot = self._dot()
+        t = self._feed(dot, 3.0, lambda t: (0.0, 0.0, 9.80665))
+        right = np.array(self._profile()["axes"]["right"])
+        self.assertGreater(right[0], 0.99)                                  # identity mount
+        seen = []                                                           # a smooth 0.5 s push (half sine), read each frame
+        for k in range(50):
+            tt = t + k * 10_000_000
+            dot.add("gyro", tt, 0, 0.0, 0.0, 0.0)
+            dot.add("acc", tt, 0, *(right * 2.0 * math.sin(math.pi * k / 50) + (0.0, 0.0, 9.80665)))
+            seen.append(dot.screen_velocity())
+        vx, vy = seen[-1]
+        self.assertGreater(vx, 0)
+        self.assertLess(abs(vy), vx / 3)
