@@ -200,10 +200,38 @@ The session ran end to end:
 
 **Unit and suite results:** `unittest tests.test_studio`: 24 tests (plan 8+2, GIF 3, live dot 3, session self-test 1, GUI 7); with `tests.test_tools`: Ran 28 tests in 259 s, OK (after the final-review fixes). Full suite before those fixes: `OPENBLAS_NUM_THREADS=1 python -m unittest discover tests`: Ran 61 tests in 232.599s, OK.
 
-**Physical-watch check: pending.** Nothing in this entry was run on the Galaxy Watch. Still to do, with a participant on the physical watch:
-- one REPS session (4 main gestures x 3 reps), about 2 min of FREE, and a DOT session ended after 4 trials;
-- record the sample rates, packet loss and quality per mode here;
-- confirm the Windows timer fix keeps the target log near 60 Hz in a real session.
+**Tested, PHYSICAL WATCH (2026-12-12):** participant P001 (the author), Galaxy Watch6 Classic at 192.168.1.34. The sessions were saved to a scratch root, not to data/.
+
+**Watch screen allowed to sleep** (sessions 1–3):
+
+| Session | Packet loss | OK / WARN / FAIL blocks |
+|---|---|---|
+| REPS, sitting | 12.4 % | 99 / 219 / 18 of 336 |
+| DOT, sitting | 46.0 % | 23 / 17 / 24 of 64 |
+| FREE, sitting | 28.7 % | 3 / 2 / 11 of 16 |
+
+The stream dropped whenever the watch screen slept, because Wear OS turned the Wi-Fi down.
+
+**Screen kept on** (`adb shell svc power stayon true`, sessions 4–7):
+
+| Session | Packet loss | OK / WARN / FAIL blocks |
+|---|---|---|
+| REPS, standing | 1.1 % | 201 / 88 / 0 of 289 |
+| DOT, standing | 4.7 % | 13 / 51 / 0 of 64 |
+| FREE, standing | 1.9 % | 0 / 10 / 0 of 10 |
+| FREE, walking | 1.4 % | 2 / 8 / 0 of 10 |
+
+With the screen on, no block failed. A WARN here only means at least one packet was lost in the block, and FREE blocks last 30–60 s, so almost all of them get one. These blocks remain usable.
+
+**Other results:**
+- Median latency was 24–42 ms.
+- In the real DOT session, the target was logged at 57.3 Hz.
+- Every REPS session reached at least 15 usable reps per gesture.
+- The Studio blocks Walking + Gesture reps and Walking + Dot following, as designed.
+
+**Findings for the watch app** (not changed; any change needs approval):
+- The screen and Wi-Fi must stay awake while streaming. For other participants the app itself should hold a wake lock / keep-screen-on, so that `svc power stayon` is not needed.
+- The Start/Stop button label kept showing "Start" while the app was streaming.
 
 ## Phase 4: model training (planned)
 
