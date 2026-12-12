@@ -408,6 +408,18 @@ class StudioGuiTests(unittest.TestCase):
         self.assertAlmostEqual(sum(i["duration_s"] for i in meta["plan"]), 180, delta=0.01)
         self.assertEqual([i["label"] for i in meta["plan"]], [i["label"] for i in s.plan])
 
+    def test_redo_first_rest_rep_requeues_it(self):
+        """REST-only session: Redo on block 1 really re-queues REST rep 1 (block_session alone can't for block 1)."""
+        from unittest import mock
+        import studio_gui
+        orig = studio_gui.reps_plan
+        with mock.patch.object(studio_gui, "reps_plan", lambda proto, g: orig({**proto, "reps": 2}, ["REST"])):
+            app, s = self._start("REPS", lambda app: len(app.s.blocks) == 1 and app.phase != "active", "--scale", "0.2")
+        app.redo()
+        self.assertEqual(len(s.plan), 3)
+        self.assertEqual((s.next_item()["gesture"], s.next_item()["rep"]), ("REST", 1))
+        self._end_early_twice(app, s)
+
     def test_redo_rest_during_next_demo_replays_rest_intro(self):
         """Redo while the next gesture's clip plays: the redone REST gets its own intro, not the other gesture's GO."""
         from unittest import mock

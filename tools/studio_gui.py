@@ -378,10 +378,20 @@ class App:
         self.paused = not self.paused
         self.b_pause.config(text="Resume" if self.paused else "Pause")
 
+    @staticmethod
+    def requeue(s):
+        """Queue the rep just recorded again. block_session.retry_last_rep can't when it is block 1 and no RESET follows
+        (REST: its plan[i-2:i] is empty), so the GUI inserts that copy itself."""
+        n = len(s.plan)
+        s.retry_last_rep()
+        if len(s.plan) == n:
+            i = len(s.blocks)
+            s.plan.insert(i, dict(s.plan[i - 1]))
+
     def redo(self):
         s = self.s
         b = s.blocks[-1]
-        s.retry_last_rep()
+        self.requeue(s)
         self.retries += 1
         self.redone = b["block_id"]
         self.text(last=f"{self.disp(b['gesture'])} rep {b['rep']} will be redone")
@@ -573,7 +583,7 @@ class App:
             expected = (b["end_laptop_ns"] - b["start_laptop_ns"]) / 1e9 * 100
             got = min(s.live["acc"], s.live["gyro"])
             if s.needs_retry(b):  # watch data missing: the same rep again (the attempt stays, marked by quality)
-                s.retry_last_rep()
+                self.requeue(s)
                 self.retries += 1
                 self.redone = b["block_id"]
                 self.text(last=f"{self.disp(b['gesture'])} rep {b['rep']}: only {got}/{expected:.0f} samples from the watch "
