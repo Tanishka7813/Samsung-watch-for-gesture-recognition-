@@ -229,9 +229,20 @@ With the screen on, no block failed. A WARN here only means at least one packet 
 - Every REPS session reached at least 15 usable reps per gesture.
 - The Studio blocks Walking + Gesture reps and Walking + Dot following, as designed.
 
-**Findings for the watch app** (not changed; any change needs approval):
-- The screen and Wi-Fi must stay awake while streaming. For other participants the app itself should hold a wake lock / keep-screen-on, so that `svc power stayon` is not needed.
-- The Start/Stop button label kept showing "Start" while the app was streaming.
+**Watch app: screen kept awake while streaming** (done 2026-12-12, approved by the person):
+- The Gesture Capture screen sets Android's keep-screen-on window flag whenever the app is recording, and clears it when recording stops (`MainActivity.kt`).
+- It needs no adb and no Always-On Display setting.
+- Because it is a window flag, not a wake lock, the system clears it if the screen closes or the process dies.
+- The flag works only while the Gesture Capture screen is in front.
+- There is no time limit. The 4 h cap that already existed applies only to the service's CPU wake lock.
+
+**Tested, PHYSICAL WATCH:**
+- The adb stay-on setting was turned off for this test (`stay_on_while_plugged_in` = 0), and the watch's screen timeout was 15 s.
+- The flag was present (1) while streaming and absent (0) after Stop.
+- Over 13 min of streaming with nobody touching the watch, the screen was Awake at every 1-min check.
+- Stream: 98.8 Hz on both sensors, 0.74 % packet loss, 3 gaps > 110 ms, longest gap 211 ms.
+- Before this fix, with the screen sleeping, packet loss was 12–46 %.
+- The Start/Stop label now matches the recording state. The earlier "Start while streaming" label was not reproduced after the reinstall.
 
 ## Phase 4: model training (planned)
 

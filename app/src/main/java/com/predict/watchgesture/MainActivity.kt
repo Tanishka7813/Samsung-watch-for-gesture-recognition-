@@ -6,6 +6,8 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Modifier
@@ -25,6 +27,13 @@ class MainActivity : ComponentActivity() {
     private fun Screen() {
         val s by SensorRecorderService.live.collectAsState()
         val svc = Intent(this, SensorRecorderService::class.java)
+        // Screen on while streaming: the watch turns Wi-Fi down when the screen sleeps and the stream drops.
+        // A window flag (not a wake lock) so the system clears it when this screen closes or the process dies.
+        val view = LocalView.current
+        DisposableEffect(view, s.recording) {
+            view.keepScreenOn = s.recording
+            onDispose { view.keepScreenOn = false }
+        }
         ScalingLazyColumn(Modifier.fillMaxWidth()) {
             item {
                 Button(
