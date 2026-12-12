@@ -216,7 +216,8 @@ An optional "Show my dot" ring shows the participant's own calibrated cursor on 
 **Participant Information (2026-12-12).** Three separate fields:
 - **Participant ID**, e.g. `P1`: the stable key. It is the `participant` value in every segment, manifest and metadata file, and in `participants.csv`. The Studio suggests the next free `P<n>`; older `P001`-style IDs still work.
 - **Participant Name**, e.g. `Tanishka`: names the storage folder and is saved as `participant_name` in the session metadata. One ID belongs to one name; a different name for a stored ID is refused.
-- **Session**: the next session number of that participant, shown before Start and during the session.
+- **Session**: the session number, typed by the operator (never generated). A number that already exists for that participant is refused. A standard session uses the typed number and the next ones, one per mode, and all of them must be free.
+- **Session Description**: free text (several lines) on the purpose or activities of the session. It can be edited until the session ends, and is saved as `session_description` in `session_metadata.json` and shown in the end-of-session summary. To change it later, edit that file.
 
 Sessions are stored as `data/participants/<ID>_<Name>/Session_<N>/`, for example `P1_Tanishka/Session_1`, then `Session_2`; a session folder is never reused. Recordings made before this change keep their old folders (`P001/session_001`). `segment_manifest_all.csv` and `combined_labelled.csv` include both layouts.
 
@@ -246,7 +247,7 @@ The design spec said about 15 fps; the clips are made at 25 fps (`hand_demo.FPS`
 
 **Output.** The session layout is the same as for block sessions (`segments/`, `raw/`, manifest, `quality_report.json`, `session_metadata.json`), plus:
 - `raw/target.csv` (DOT only, about 60 rows per second): `laptop_ns,x,y,vx,vy,phase`, the dot's position and velocity in px, relative to the canvas centre (y < 0 is up, which is forearm FORWARD).
-- New metadata fields: `participant_id`, `participant_name`, `session_number`, `superseded_blocks`, `mode`, `posture`, `gestures_ticked`, `studio_version`, `live_dot_shown`, `live_dot_error`, `demo_clips`, `minutes` (FREE), `plan` (the block plan used), and `time_scale` for time-compressed test runs.
+- New metadata fields: `participant_id`, `participant_name`, `session_number`, `session_description`, `superseded_blocks`, `mode`, `posture`, `gestures_ticked`, `studio_version`, `live_dot_shown`, `live_dot_error`, `demo_clips`, `minutes` (FREE), `plan` (the block plan used), and `time_scale` for time-compressed test runs.
 - Posture and mode are not in the segment files: join on participant + session with `session_metadata.json`. There `mode` and `posture` are top-level (and also under `metadata`); `gestures_ticked`, `studio_version` and the wrist used are under `metadata`.
 - Prompt events (`prompt`) in the session events, one per prompted FREE or DOT block.
 - `usable_reps_per_gesture` in `quality_report.json` for REPS sessions.

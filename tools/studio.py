@@ -48,9 +48,13 @@ def next_session_number(root, folder):
     return max(nums, default=0) + 1
 
 
-def new_named_session_dir(root, folder):
+def session_exists(root, folder, num):
+    return os.path.exists(os.path.join(root, folder, f"Session_{num}"))
+
+
+def new_named_session_dir(root, folder, num=None):
     """root/<ID>_<Name>/Session_<N>/{raw,segments,metadata}; never reuses a folder."""
-    path = os.path.join(root, folder, f"Session_{next_session_number(root, folder)}")
+    path = os.path.join(root, folder, f"Session_{num or next_session_number(root, folder)}")
     os.makedirs(path)  # exist_ok=False
     for sub in ("raw", "segments", "metadata"):
         os.makedirs(os.path.join(path, sub))
@@ -59,7 +63,7 @@ def new_named_session_dir(root, folder):
 
 class StudioSession(BlockSession):
     def __init__(self, root, pid, meta, mode, posture, plan, proto, watch_ip=None, port=DATA_PORT, ctrl_port=CTRL_PORT,
-                 live=None, gestures_ticked=None, name=None):
+                 live=None, gestures_ticked=None, name=None, session_number=None, description=""):
         if not allowed(mode, posture):
             raise AssertionError(f"{mode} is not allowed while {posture}")
         self.live_dot, self.live_dot_error, self._shown = live, None, live is not None  # (BlockSession.live is its sample counter) set before the receiver thread starts
@@ -78,16 +82,18 @@ class StudioSession(BlockSession):
                 "studio_version": f"{git}+{STUDIO_VERSION}"}
         # BlockSession plans reps protocols itself; FREE/DOT protocols have no reps keys, so they go in as "timed" (no plan)
         proto_in = proto if proto.get("mode") == "reps" else {**proto, "mode": "timed"}
-        self.name = name
+        self.name, self.description = name, description
         if name:  # named participant: root/<ID>_<Name>/Session_<N>; the ID stays the participant key in every file
             folder = participant_folder(pid, name)
             other = name_conflict(root, pid, name)
             if other:
                 raise ValueError(f"{pid} is already stored as {other}: use that name or another ID")
-            num = next_session_number(root, folder)
+            num = session_number or next_session_number(root, folder)
+            if session_exists(root, folder, num):
+                raise ValueError(f"Session {num} already exists for {folder}")
             meta = {**meta, "participant_name": name.strip(), "participant_folder": folder, "session_number": num}
             # shortcut: block_session (off-limits) has no folder parameter, so its folder maker is swapped while it runs
-            with mock.patch.object(block_session, "new_session_dir", lambda r, p: new_named_session_dir(r, folder)):
+            with mock.patch.object(block_session, "new_session_dir", lambda r, p: new_named_session_dir(r, folder, num)):
                 super().__init__(root, pid, meta, proto_in, watch_ip=watch_ip, port=port, ctrl_port=ctrl_port)
             self.session_number = num
         else:
@@ -107,7 +113,8 @@ class StudioSession(BlockSession):
     def who(self):
         """Top-level session_metadata.json fields: participant ID (stable key), name, session number, mode, posture."""
         return {"participant_id": self.pid, "participant_name": (self.name or "").strip() or None,
-                "session_number": self.session_number, "mode": self.mode, "posture": self.posture}
+                "session_number": self.session_number, "session_description": self.description,
+                "mode": self.mode, "posture": self.posture}
 
     def _on_sample(self, recv_ns, seq, sensor, t, laptop_ns, x, y, z):  # receiver thread, under rx.lock
         super()._on_sample(recv_ns, seq, sensor, t, laptop_ns, x, y, z)

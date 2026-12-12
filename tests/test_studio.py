@@ -335,6 +335,8 @@ class StudioGuiTests(unittest.TestCase):
         app.v_live.set(mode == "DOT")
         if setup:
             setup(app)
+        if not app.v_sess.get():
+            app.v_sess.set("1")
         app.start()
         self._pump(app, until, mode)
         return app, app.s
@@ -389,22 +391,36 @@ class StudioGuiTests(unittest.TestCase):
         self.assertGreater(len(read("raw", "target.csv").splitlines()), 10)
 
     def test_participant_information_fields(self):
-        """ID, name and session number are separate fields, stay on screen during the session, and name the folder."""
+        """ID, name, typed session number and description: separate fields, shown during the session, saved."""
         def setup(app):
             self.assertEqual(app.suggest_pid(), "P3")  # after P001, P002
             app.v_pid.set("P1")
             app.v_name.set("Tanishka")
-            self.assertEqual((app.v_pid.get(), app.v_name.get(), app.v_sess.get()), ("P1", "Tanishka", "Session 1"))
+            self.assertEqual(app.v_sess.get(), "")  # never generated: the operator types it
+            app.v_sess.set("4")
+            app.t_desc.insert("1.0", "Baseline, sitting\nquiet room")
             self.assertTrue(app.nf.winfo_manager())  # P1 is new: hand / age fields shown
         app, s = self._start("DOT", lambda a: a.s.blocks and a.ticks > 12, setup=setup)
-        self.assertIn("P1 · Tanishka · Session 1", app.v_prog.get())
-        self.assertEqual(os.path.relpath(s.dir, self.root), os.path.join("P1_Tanishka", "Session_1"))
-        self.assertEqual((app.v_pid.get(), app.v_name.get()), ("P1", "Tanishka"))  # still shown while recording
-        self._end_early_twice(app, s)
-        self.assertEqual(app.v_sess.get(), "Session 2")
+        self.assertIn("P1 · Tanishka · Session 4", app.v_prog.get())
+        self.assertEqual(os.path.relpath(s.dir, self.root), os.path.join("P1_Tanishka", "Session_4"))
+        self.assertEqual((app.v_pid.get(), app.v_name.get(), app.v_sess.get()), ("P1", "Tanishka", "4"))
+        app.t_desc.insert("end", " - edited while recording")  # the description stays editable
+        meta, _, _ = self._end_early_twice(app, s)
+        self.assertEqual((meta["session_number"], meta["session_description"]),
+                         (4, "Baseline, sitting\nquiet room - edited while recording"))
+        self.assertEqual(app.v_sess.get(), "4")  # not advanced automatically
+        errors = []
+        app.error = lambda title, msg: errors.append(msg)
+        app.start()  # Session 4 of P1 exists now: refused, nothing recorded
+        self.assertTrue(errors and "Session 4 already exists" in errors[-1])
+        self.assertIsNone(app.s)
+        for bad in ("", "0", "two"):
+            app.v_sess.set(bad)
+            app.start()
+            self.assertIn("Enter the session number", errors[-1])
         app.v_pid.set("P2")
         app.v_name.set("Kashish")
-        self.assertEqual(app.v_sess.get(), "Session 1")
+        app.v_sess.set("4")  # the same number for another participant is fine
         app.v_pid.set("P1")
         self.assertEqual(app.v_name.get(), "Tanishka")  # a stored ID fills in its name
 
@@ -416,6 +432,7 @@ class StudioGuiTests(unittest.TestCase):
         app = self._app("--port", "0", "--ctrl-port", str(relay.port), "--scale", "0.2")
         app.v_pid.set("P1")
         app.v_name.set("Tanishka")
+        app.v_sess.set("1")
         app.v_mode.set("REPS")
         for g, v in app.g_vars.items():
             v.set(g in ("DOUBLE_PINCH", "REST"))
@@ -451,6 +468,7 @@ class StudioGuiTests(unittest.TestCase):
         app = self._app("--port", "0", "--ctrl-port", str(relay.port), "--scale", "0.2")
         app.v_pid.set("P1")
         app.v_name.set("T")
+        app.v_sess.set("1")
         app.v_mode.set("REPS")
         app.start()
         self._pump(app, lambda a: a.s.blocks, "first rep")

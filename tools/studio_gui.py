@@ -11,7 +11,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import hand_demo  # noqa: E402
 from block_session import REPO  # noqa: E402
 from receiver import now_ns  # noqa: E402
-from studio import JUDGE_WAIT_S, StudioSession, PID_RE, participant_folder, name_conflict, next_session_number  # noqa: E402
+from studio import JUDGE_WAIT_S, StudioSession, PID_RE, participant_folder, name_conflict, session_exists  # noqa: E402
 from studio_live import LiveDot, calibration  # noqa: E402
 from studio_plan import (MODES, POSTURES, allowed, standard_session, load_studio, reps_plan, free_plan,  # noqa: E402
                          dot_plan, target_state)
@@ -50,7 +50,7 @@ class App:
         self.s, self.mode, self.phase, self.queue, self.ticks, self.shot_done = None, None, "setup", [], 0, False
         self.saving = None  # the save thread of the session that just ended
         win.title("Collection Studio")
-        win.geometry("1360x960")
+        win.geometry("1360x1000")  # +40 px: room for Session Description
         win.columnconfigure(1, weight=1)
         win.rowconfigure(0, weight=1)
         self._left()
@@ -66,6 +66,8 @@ class App:
                 self.v_pid.set(a.pid)
             if not self.v_name.get():
                 self.v_name.set(a.name or "Test")
+            if not self.v_sess.get():
+                self.v_sess.set("1")  # dev runs only; the operator always types the session number
             win.after(300, self.start)
             if a.end_early:
                 win.after(int(a.end_early * 1000), self.end_early)
@@ -95,7 +97,10 @@ class App:
         ttk.Label(pf, text="Participant Name").grid(row=1, column=0, sticky="w", padx=(0, 6))
         lock(ttk.Entry(pf, textvariable=self.v_name, width=17)).grid(row=1, column=1, sticky="w")
         ttk.Label(pf, text="Session").grid(row=2, column=0, sticky="w", padx=(0, 6))
-        ttk.Label(pf, textvariable=self.v_sess).grid(row=2, column=1, sticky="w")
+        lock(ttk.Entry(pf, textvariable=self.v_sess, width=17)).grid(row=2, column=1, sticky="w")  # typed, not generated
+        ttk.Label(pf, text="Session\nDescription").grid(row=3, column=0, sticky="nw", padx=(0, 6))
+        self.t_desc = tk.Text(pf, width=19, height=2, wrap="word", font=("Segoe UI", 9))  # stays editable while recording
+        self.t_desc.grid(row=3, column=1, sticky="w", pady=(2, 0))
         self.v_wrist, self.v_hand, self.v_age = tk.StringVar(value="left"), tk.StringVar(value="right"), tk.StringVar()
         wf = ttk.Frame(L)  # the wrist can change from session to session: always shown, defaults to the registered one
         wf.pack(anchor="w")
@@ -109,7 +114,6 @@ class App:
             cb = lock(ttk.Combobox(nf, textvariable=var, values=vals, width=7, state="readonly"))
             cb.grid(row=r, column=1, sticky="w")
         self.v_pid.trace_add("write", lambda *_: self.on_pid())
-        self.v_name.trace_add("write", lambda *_: self.show_session_no())
 
         head("Watch IP")
         row = ttk.Frame(L)
@@ -237,12 +241,8 @@ class App:
                 return d[len(pid) + 1:].replace("_", " ")
         return ""
 
-    def show_session_no(self):
-        pid, name = self.v_pid.get().strip().upper(), self.v_name.get().strip()
-        try:
-            self.v_sess.set(f"Session {next_session_number(self.a.root, participant_folder(pid, name))}")
-        except ValueError:
-            self.v_sess.set("–")
+    def description(self):
+        return self.t_desc.get("1.0", "end").strip()
 
     def on_pid(self):
         pid = self.v_pid.get().strip().upper()
@@ -255,7 +255,6 @@ class App:
         known = self.stored_name(pid)
         if known:
             self.v_name.set(known)
-        self.show_session_no()
         ok = not new and LiveDot.for_participant(pid, self.cal_root) is not None
         self.cb_live.state(["!disabled"] if ok else ["disabled"])
         if not ok:
@@ -359,10 +358,20 @@ class App:
             minutes = min(max(int(self.v_min.get()), 2), 15)
         except ValueError:
             return self.error("Free activity minutes", "Enter a whole number from 2 to 15.")
+        try:
+            first = int(self.v_sess.get().strip())
+            assert first >= 1
+        except (ValueError, AssertionError):
+            return self.error("Session Number", "Enter the session number (a whole number, 1 or more).")
+        nums = list(range(first, first + len(runs)))  # a standard session records one session per mode
+        taken = [n for n in nums if session_exists(self.a.root, folder, n)]
+        if taken:
+            return self.error("Session Number", f"Session {taken[0]} already exists for {pid} · {name}. "
+                                                f"Enter another session number.")
         if not self.quiet and not messagebox.askyesno(
-                "Participant", f"Record as {pid} · {name} · Session {next_session_number(self.a.root, folder)}?"):
+                "Participant", f"Record as {pid} · {name} · Session {', '.join(map(str, nums))}?"):
             return
-        self.job = {"pid": pid, "name": name, "meta": meta, "ticked": ticked, "prompts": prompts, "posture": posture,
+        self.job = {"pid": pid, "name": name, "sess": nums, "meta": meta, "ticked": ticked, "prompts": prompts, "posture": posture,
                     "minutes": minutes, "live": self.v_live.get()}
         self.wrist = meta.get("wrist") or "left"
         self.queue = list(runs)
@@ -392,7 +401,8 @@ class App:
         try:
             self.s = StudioSession(self.a.root, j["pid"], j["meta"], mode, j["posture"], plan, proto,
                                    watch_ip=self.v_ip.get().strip() or None, port=self.a.port, ctrl_port=self.a.ctrl_port,
-                                   live=live, gestures_ticked=j["ticked"], name=j["name"])
+                                   live=live, gestures_ticked=j["ticked"], name=j["name"],
+                                   session_number=j["sess"].pop(0), description=self.description())
         except OSError as e:
             self.queue = []
             self.lock(False)
@@ -439,6 +449,7 @@ class App:
             self.blk = None
         self.prompt.place_forget()
         self.note("Saving…")
+        s.description = self.description()  # the description as edited until now
         extra = {**({"time_scale": self.k} if self.k != 1 else {}), **({"minutes": self.minutes} if self.mode == "FREE" else {})}
         out, t0 = {}, time.monotonic()
 
@@ -470,7 +481,8 @@ class App:
         if not self.quiet:
             bad = [b for b in report["blocks"] if b["quality"] != "OK"]
             messagebox.showinfo("Session summary", (
-                f"Saved to {s.dir}\n\nBlocks: {report['blocks_recorded']} recorded of {report['blocks_planned']} planned\n"
+                f"Session {s.session_number}" + (f": {s.description}" if s.description else "") +
+                f"\nSaved to {s.dir}\n\nBlocks: {report['blocks_recorded']} recorded of {report['blocks_planned']} planned\n"
                 f"OK {report['blocks_ok']}   WARN {report['blocks_warn']}   FAIL {report['blocks_fail']}"
                 + ("\n\nSIMULATED watch - not real data" if report["simulated"] else "")
                 + ("\n\nNot OK:\n" + "\n".join(f"  block {b['block_id']} {b['label']}: {b['quality']} - {b['notes']}"
@@ -482,7 +494,6 @@ class App:
         self.parts = self._participants()
         self.cb_pid.config(values=list(self.parts))
         self.v_pid.set(self.job["pid"])
-        self.show_session_no()  # the next session number of this participant
         self.lock(False)
         self.show_mode(self.v_mode.get())
         if self.a.autostart:
