@@ -244,6 +244,33 @@ With the screen on, no block failed. A WARN here only means at least one packet 
 - Before this fix, with the screen sleeping, packet loss was 12–46 %.
 - The Start/Stop label now matches the recording state. The earlier "Start while streaming" label was not reproduced after the reinstall.
 
+### Studio fixes (2026-12-12)
+
+**Participant Information.**
+- Separate Participant ID, Participant Name and Session fields, visible during the session.
+- Sessions are stored in `data/participants/<ID>_<Name>/Session_<N>/`.
+- The ID stays the participant key in every file. One ID maps to one name.
+- Old `P001/session_001` recordings are untouched, and the dataset loader reads both layouts.
+
+**Root causes found** (from the P002 session 2 recording and the code):
+
+| Symptom | Cause | Fix |
+|---|---|---|
+| Freezes, the demo replaying | The watch's Wi-Fi delivered in bursts 2–6 s late. A gap over 0.5 s between packets counted as "no watch", which aborted countdowns and replayed demos: 34 intros for 2 gestures. Saving also blocked the window for several seconds, more as the dataset grows. | Only 3 s with no packet counts as "no data". Saving runs on a background thread. |
+| Signals disappearing | The plots showed the last 5 s by the clock. When data arrived late, the trace slid off the plot or was not updated. | The plots show the last 5 s of the data that has arrived, marked "x s behind". When nothing arrives they show "NO DATA". |
+| 14–21 reps instead of 15 | Each rep was judged when its block ended, but late data was still arriving. Good reps were repeated, and the earlier attempt still counted. | A rep is judged once its data has arrived, using the same rule segmentation applies. Repeated attempts (auto-retry or Redo) get `kind` `SUPERSEDED`. After 3 failed reps in a row the session pauses with an instruction. |
+| Late Wi-Fi itself | Wi-Fi power save on the watch. | The watch app holds a low-latency Wi-Fi lock while streaming (`UdpStreamer.kt`). |
+| Last blocks lost at session end | The recorder waited only 1.5 s for late packets. | It now waits, up to 8 s, for the last block's data. |
+
+**Tested:**
+- `tests/test_studio.py`: storage, late data, plots, exactly 15 with packets 1.5 s late plus one rep with no data, pause on lost data, and saving with the window responsive.
+- **PHYSICAL WATCH:** REPS with all 5 gestures, 0.4× time, run through the Studio window.
+  - Exactly 15 accepted reps per gesture.
+  - 135/135 blocks, 0 FAIL.
+  - 99.2 Hz, 0.29 % loss, no gap over 1 s.
+  - Latency median 48 ms, p95 251 ms.
+- The fixes were not tested on the real watch at full-length 1× timing.
+
 ## Phase 4: model training (planned)
 
 Windowing, features, a classifier, and evaluation per participant (leave-one-participant-out).

@@ -97,4 +97,4 @@ See [PROJECT_STATUS.md](PROJECT_STATUS.md) for details, and [docs/ARCHITECTURE.m
 
 ## Data and privacy
 
-Recordings and participant data (`data/`) are never committed. Participants are identified only by anonymous IDs (P001, …), and no names are stored.
+Recordings and participant data (`data/`) are never committed. The Collection Studio stores each participant under `<ID>_<Name>` (e.g. `P1_Tanishka`). The ID stays the key inside every file. Earlier tools used anonymous IDs only (P001, …).

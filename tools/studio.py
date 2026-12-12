@@ -7,23 +7,66 @@
 
 StudioSession adds to BlockSession: the dot's target path (raw/target.csv), prompt events, and the live dot feed.
 """
-import argparse, csv, json, os, random, socket, subprocess, sys, tempfile, threading, time
+import argparse, collections, csv, json, os, random, re, socket, subprocess, sys, tempfile, threading, time
+from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import block_session  # noqa: E402
 from block_session import BlockSession, REPO  # noqa: E402
 from receiver import now_ns, DATA_PORT, CTRL_PORT  # noqa: E402
 from studio_plan import MODES, POSTURES, allowed, load_studio, reps_plan, free_plan, dot_plan, target_state  # noqa: E402
 
 STUDIO_VERSION = "studio-1"
+JUDGE_WAIT_S = 8.0  # a rep is judged once its watch data has arrived, or after this long (then missing = missing)
+STALL_S = 3.0  # the watch's Wi-Fi delivers in bursts up to seconds apart; only this long with no packet means "no data"
+PID_RE = r"P\d+"                                # stable participant ID: P1, P2, ... (older P001 style also accepted)
+NAME_RE = r"[A-Za-z][A-Za-z0-9 .'-]{0,39}"      # participant name, as typed by the operator
+
+
+def participant_folder(pid, name):
+    """Storage folder of a participant: <ID>_<Name>, e.g. P1_Tanishka (spaces become _)."""
+    if not re.fullmatch(PID_RE, pid):
+        raise ValueError(f"participant ID '{pid}' must look like P1")
+    if not re.fullmatch(NAME_RE, name.strip()):
+        raise ValueError(f"participant name '{name}' must start with a letter (letters, digits, space . ' - only)")
+    return f"{pid}_{'_'.join(name.split())}"
+
+
+def name_conflict(root, pid, name):
+    """The other name this ID is already stored under, if any (one ID belongs to one person)."""
+    want = participant_folder(pid, name)
+    for d in (os.listdir(root) if os.path.isdir(root) else []):
+        if d.startswith(pid + "_") and d.lower() != want.lower() and os.path.isdir(os.path.join(root, d)):
+            return d[len(pid) + 1:].replace("_", " ")
+    return None
+
+
+def next_session_number(root, folder):
+    base = os.path.join(root, folder)
+    nums = [int(m.group(1)) for d in (os.listdir(base) if os.path.isdir(base) else [])
+            if (m := re.fullmatch(r"Session_(\d+)", d))]
+    return max(nums, default=0) + 1
+
+
+def new_named_session_dir(root, folder):
+    """root/<ID>_<Name>/Session_<N>/{raw,segments,metadata}; never reuses a folder."""
+    path = os.path.join(root, folder, f"Session_{next_session_number(root, folder)}")
+    os.makedirs(path)  # exist_ok=False
+    for sub in ("raw", "segments", "metadata"):
+        os.makedirs(os.path.join(path, sub))
+    return path
 
 
 class StudioSession(BlockSession):
     def __init__(self, root, pid, meta, mode, posture, plan, proto, watch_ip=None, port=DATA_PORT, ctrl_port=CTRL_PORT,
-                 live=None, gestures_ticked=None):
+                 live=None, gestures_ticked=None, name=None):
         if not allowed(mode, posture):
             raise AssertionError(f"{mode} is not allowed while {posture}")
         self.live_dot, self.live_dot_error, self._shown = live, None, live is not None  # (BlockSession.live is its sample counter) set before the receiver thread starts
         self.demo_clips = []  # the GUI appends the demo clips it showed
+        # set before super().__init__: its receiver thread calls _on_sample at once
+        self.superseded = set()  # block_ids of attempts that were repeated (auto-retry or Redo); kind SUPERSEDED on close
+        self._seen, self.newest_t = {}, 0  # watch timestamps per ACTIVE block still to be judged; newest received
         self.mode, self.posture = mode, posture
         try:
             git = subprocess.run(["git", "rev-parse", "--short", "HEAD"], capture_output=True, text=True, cwd=REPO).stdout.strip()
@@ -34,21 +77,87 @@ class StudioSession(BlockSession):
         meta = {**meta, "mode": mode, "posture": posture, "gestures_ticked": ticked,
                 "studio_version": f"{git}+{STUDIO_VERSION}"}
         # BlockSession plans reps protocols itself; FREE/DOT protocols have no reps keys, so they go in as "timed" (no plan)
-        super().__init__(root, pid, meta, proto if proto.get("mode") == "reps" else {**proto, "mode": "timed"},
-                         watch_ip=watch_ip, port=port, ctrl_port=ctrl_port)
+        proto_in = proto if proto.get("mode") == "reps" else {**proto, "mode": "timed"}
+        self.name = name
+        if name:  # named participant: root/<ID>_<Name>/Session_<N>; the ID stays the participant key in every file
+            folder = participant_folder(pid, name)
+            other = name_conflict(root, pid, name)
+            if other:
+                raise ValueError(f"{pid} is already stored as {other}: use that name or another ID")
+            num = next_session_number(root, folder)
+            meta = {**meta, "participant_name": name.strip(), "participant_folder": folder, "session_number": num}
+            # shortcut: block_session (off-limits) has no folder parameter, so its folder maker is swapped while it runs
+            with mock.patch.object(block_session, "new_session_dir", lambda r, p: new_named_session_dir(r, folder)):
+                super().__init__(root, pid, meta, proto_in, watch_ip=watch_ip, port=port, ctrl_port=ctrl_port)
+            self.session_number = num
+        else:
+            super().__init__(root, pid, meta, proto_in, watch_ip=watch_ip, port=port, ctrl_port=ctrl_port)
+            self.session_number = int(self.session.split("_")[-1])
         self.proto, self.plan = proto, plan
         self._target = open(os.path.join(self.dir, "raw", "target.csv"), "w", newline="")
         self._target.write("laptop_ns,x,y,vx,vy,phase\n")
-        self._write_metadata({"status": "recording", "mode": mode, "posture": posture})
+        self._write_metadata({"status": "recording", **self.who()})
 
-    def _on_sample(self, recv_ns, seq, sensor, t, laptop_ns, x, y, z):
+    def watch_status(self):
+        """(connected, stats). BlockSession allows 0.5 s between packets; real Wi-Fi bursts exceed that, which stalled
+        countdowns and replayed demos (P002 session 2: 34 intros for 2 gestures)."""
+        age = (now_ns() - self.rx.last_packet_ns) / 1e9 if self.rx.last_packet_ns else None
+        return self.rx.offset is not None and age is not None and age < STALL_S, self.rx.stats()
+
+    def who(self):
+        """Top-level session_metadata.json fields: participant ID (stable key), name, session number, mode, posture."""
+        return {"participant_id": self.pid, "participant_name": (self.name or "").strip() or None,
+                "session_number": self.session_number, "mode": self.mode, "posture": self.posture}
+
+    def _on_sample(self, recv_ns, seq, sensor, t, laptop_ns, x, y, z):  # receiver thread, under rx.lock
         super()._on_sample(recv_ns, seq, sensor, t, laptop_ns, x, y, z)
+        self.newest_t = max(self.newest_t, t)
+        for seen in self._seen.values():
+            seen[sensor].add(t)  # a set: duplicated packets count once, as in segment_session
         dot = self.live_dot
         if dot and laptop_ns:
             try:
                 dot.add(sensor, t, laptop_ns, x, y, z)
             except Exception as e:  # an exception here would kill the receiver thread and stop the raw recording
                 self.live_dot, self.live_dot_error = None, repr(e)
+
+    def begin_block(self):
+        b = super().begin_block()
+        if b["kind"] == "ACTIVE":
+            with self.rx.lock:
+                self._seen[b["block_id"]] = {"acc": set(), "gyro": set()}
+        return b
+
+    def judge(self, b, force=False):
+        """Quality of an ACTIVE block by the rule segment_session will apply (watch-time window, unique samples,
+        the same FAIL thresholds). None while its data may still be on the way (late Wi-Fi), unless force.
+        Judging at block end on the live count undercounted late data and repeated reps that were fine."""
+        s_w, e_w = b["start_watch_ns"], b["end_watch_ns"]
+        with self.rx.lock:
+            if self.newest_t < e_w and not force:
+                return None
+            seen = self._seen.pop(b["block_id"], {"acc": set(), "gyro": set()})
+        ts = {sn: sorted(t for t in seen[sn] if s_w <= t < e_w) for sn in ("acc", "gyro")}
+        gap = max((y - x) / 1e6 for sn in ts for x, y in zip([s_w] + ts[sn], ts[sn] + [e_w]))
+        return block_session._quality(len(ts["acc"]), len(ts["gyro"]), (e_w - s_w) / 1e9 * block_session.RATE_HZ,
+                                      gap, 0, 0, True)[0]
+
+    def requeue(self, b):
+        """Record b's repetition again, next: its ACTIVE item (and its RESET) are inserted after the blocks so far.
+        b is marked superseded, so each planned repetition keeps exactly one accepted attempt."""
+        i = b["block_id"] - 1  # plan and blocks line up: block n is plan[n-1]
+        again = [dict(self.plan[i])] + ([dict(self.plan[i + 1])] if i + 1 < len(self.plan)
+                                        and self.plan[i + 1]["kind"] == "RESET" and self.plan[i + 1]["rep"] == b["rep"]
+                                        and self.plan[i + 1]["gesture"] == b["gesture"] else [])
+        n = len(self.blocks) + (1 if self.cur and self.cur is not b else 0)  # after a RESET that is still running
+        self.plan[n:n] = again
+        self.superseded.add(b["block_id"])
+        with self.rx.lock:
+            self._seen.pop(b["block_id"], None)
+
+    def accepted_reps(self):
+        return collections.Counter(b["gesture"] for b in self.blocks
+                                   if b["kind"] == "ACTIVE" and b["block_id"] not in self.superseded)
 
     def log_target(self, laptop_ns, x, y, vx, vy, phase):
         if self._target.closed:
@@ -60,10 +169,31 @@ class StudioSession(BlockSession):
 
     def close(self, ended_early=False, extra=None):
         self._target.close()
-        return super().close(ended_early, {"mode": self.mode, "posture": self.posture,
-                                           "live_dot_shown": self._shown,
-                                           "live_dot_error": self.live_dot_error,
-                                           "demo_clips": self.demo_clips, "plan": self.plan, **(extra or {})})
+        if self.blocks:  # late Wi-Fi: wait (bounded) for the last block's data before the receiver stops
+            end, t0 = self.blocks[-1]["end_watch_ns"], time.monotonic()
+            while self.newest_t < end and time.monotonic() - t0 < JUDGE_WAIT_S:
+                time.sleep(0.05)
+        report = super().close(ended_early, {**self.who(),
+                                             "live_dot_shown": self._shown,
+                                             "live_dot_error": self.live_dot_error,
+                                             "superseded_blocks": sorted(self.superseded),
+                                             "demo_clips": self.demo_clips, "plan": self.plan, **(extra or {})})
+        if self.superseded:  # repeated attempts keep their data but leave the gesture's count: kind SUPERSEDED
+            path = os.path.join(self.dir, "metadata", "blocks.csv")
+            with open(path, newline="") as f:
+                rows = list(csv.DictReader(f))
+            for r in rows:
+                if int(r["block_id"]) in self.superseded:
+                    r["kind"] = "SUPERSEDED"
+            with open(path, "w", newline="") as f:
+                w = csv.DictWriter(f, block_session.BLOCK_FIELDS)
+                w.writeheader()
+                w.writerows(rows)
+            for fn in os.listdir(os.path.join(self.dir, "segments")):  # old names; segment_session writes them anew
+                os.remove(os.path.join(self.dir, "segments", fn))
+            report = block_session.segment_session(self.dir)
+            block_session.rebuild_combined(self.root)
+        return report
 
 
 # --- self-test (simulated watch, time-compressed) -------------------------------------------------------------
@@ -214,6 +344,7 @@ def parser():
     ap.add_argument("--autostart", choices=MODES, help="dev: start one session of this mode, exit when it finishes")
     ap.add_argument("--posture", choices=POSTURES, default="SITTING", help="with --autostart")
     ap.add_argument("--pid", help="with --autostart (default: a new participant)")
+    ap.add_argument("--name", help="with --autostart: participant name (default Test)")
     ap.add_argument("--scale", type=float, default=1.0, help="with --autostart: multiply all durations, e.g. 0.1")
     ap.add_argument("--end-early", type=float, help=argparse.SUPPRESS)  # with --autostart: click End early after this many s
     ap.add_argument("--shot", help=argparse.SUPPRESS)  # with --autostart: screenshot of the window mid-session

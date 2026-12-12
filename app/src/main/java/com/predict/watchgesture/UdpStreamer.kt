@@ -29,8 +29,12 @@ class UdpStreamer(ctx: Context) {
     }
 
     private val cm = ctx.getSystemService(ConnectivityManager::class.java)
-    private val mcLock = ctx.applicationContext.getSystemService(WifiManager::class.java)
-        .createMulticastLock("gwg").apply { setReferenceCounted(false) } // lets broadcast pings through
+    private val wifi = ctx.applicationContext.getSystemService(WifiManager::class.java)
+    private val mcLock = wifi.createMulticastLock("gwg").apply { setReferenceCounted(false) } // lets broadcast pings through
+    // Without it Wi-Fi power save queued packets and delivered them in bursts 2-6 s late (studio session P002/2).
+    // Low-latency mode applies while the app is in front with the screen on, which MainActivity keeps while streaming.
+    private val latencyLock = wifi.createWifiLock(WifiManager.WIFI_MODE_FULL_LOW_LATENCY, "gwg:stream")
+        .apply { setReferenceCounted(false) }
     @Volatile private var socket: DatagramSocket? = null
     @Volatile private var target: InetSocketAddress? = null
     @Volatile var status = "requesting Wi-Fi"
@@ -59,6 +63,7 @@ class UdpStreamer(ctx: Context) {
 
     fun start() {
         mcLock.acquire()
+        latencyLock.acquire()
         cm.requestNetwork(NetworkRequest.Builder().addTransportType(NetworkCapabilities.TRANSPORT_WIFI).build(), cb)
     }
 
@@ -66,6 +71,7 @@ class UdpStreamer(ctx: Context) {
         runCatching { cm.unregisterNetworkCallback(cb) } // releases the Wi-Fi request (battery)
         socket?.close(); socket = null; target = null
         if (mcLock.isHeld) mcLock.release()
+        if (latencyLock.isHeld) latencyLock.release()
     }
 
     private fun listen(s: DatagramSocket) {

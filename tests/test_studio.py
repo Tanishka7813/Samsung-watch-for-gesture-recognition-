@@ -314,7 +314,7 @@ class StudioGuiTests(unittest.TestCase):
 
     def test_show_my_dot_needs_a_profile(self):
         app = self._app()
-        for pid, enabled in (("P002", False), ("P001", True), ("New…", False)):
+        for pid, enabled in (("P002", False), ("P001", True), ("P9", False)):
             app.v_pid.set(pid)
             self.assertEqual(app.cb_live.instate(["!disabled"]), enabled, pid)
             self.assertEqual(app.v_live_note.get(), "" if enabled else "Calibrate this participant first", pid)
@@ -330,6 +330,7 @@ class StudioGuiTests(unittest.TestCase):
         self.addCleanup(lambda: (stop.set(), time.sleep(0.05), wsock.close()))
         app = self._app("--port", "0", "--ctrl-port", str(wsock.getsockname()[1]), *extra)
         app.v_pid.set("P001")
+        app.v_name.set("Tanishka")
         app.v_mode.set(mode)
         app.v_live.set(mode == "DOT")
         if setup:
@@ -350,17 +351,22 @@ class StudioGuiTests(unittest.TestCase):
         """End early twice; while the session closes, also click End early again and let due ticks run."""
         closes, orig = [], s.close
 
-        def close(*a, **kw):
+        def close(*a, **kw):  # (runs on the save thread)
             closes.append(1)
-            app.end_early()   # a queued second click
-            self.win.update()  # due ticks and clicks run now: they must find no session
             return orig(*a, **kw)
         s.close = close
         app.end_early()
         app.end_early()
+        import time
+        t0 = time.time()
+        while not app.b_start.instate(["!disabled"]):  # saving: the window stays responsive; clicks find no session
+            app.end_early()
+            app.on_close()  # refused while saving: the window stays open
+            self.win.update()
+            self.assertLess(time.time() - t0, 30, "save never finished")
+            time.sleep(0.01)
         self.assertEqual(len(closes), 1)
         self.assertIsNone(app.s)
-        self.assertTrue(app.b_start.instate(["!disabled"]))
 
         def read(*p):
             with open(os.path.join(s.dir, *p)) as f:
@@ -382,6 +388,95 @@ class StudioGuiTests(unittest.TestCase):
         self.assertEqual([(b["kind"], b["completed"]) for b in blocks], [("DOT_HOLD", "1"), ("DOT", "0")])
         self.assertGreater(len(read("raw", "target.csv").splitlines()), 10)
 
+    def test_participant_information_fields(self):
+        """ID, name and session number are separate fields, stay on screen during the session, and name the folder."""
+        def setup(app):
+            self.assertEqual(app.suggest_pid(), "P3")  # after P001, P002
+            app.v_pid.set("P1")
+            app.v_name.set("Tanishka")
+            self.assertEqual((app.v_pid.get(), app.v_name.get(), app.v_sess.get()), ("P1", "Tanishka", "Session 1"))
+            self.assertTrue(app.nf.winfo_manager())  # P1 is new: hand / age fields shown
+        app, s = self._start("DOT", lambda a: a.s.blocks and a.ticks > 12, setup=setup)
+        self.assertIn("P1 · Tanishka · Session 1", app.v_prog.get())
+        self.assertEqual(os.path.relpath(s.dir, self.root), os.path.join("P1_Tanishka", "Session_1"))
+        self.assertEqual((app.v_pid.get(), app.v_name.get()), ("P1", "Tanishka"))  # still shown while recording
+        self._end_early_twice(app, s)
+        self.assertEqual(app.v_sess.get(), "Session 2")
+        app.v_pid.set("P2")
+        app.v_name.set("Kashish")
+        self.assertEqual(app.v_sess.get(), "Session 1")
+        app.v_pid.set("P1")
+        self.assertEqual(app.v_name.get(), "Tanishka")  # a stored ID fills in its name
+
+    def test_exactly_15_reps_with_late_and_lost_data(self):
+        """1.5 s late delivery and one rep with no data: every gesture still ends with exactly 15 accepted reps."""
+        import time
+        relay = LateRelay(1.5)
+        self.addCleanup(relay.close)
+        app = self._app("--port", "0", "--ctrl-port", str(relay.port), "--scale", "0.2")
+        app.v_pid.set("P1")
+        app.v_name.set("Tanishka")
+        app.v_mode.set("REPS")
+        for g, v in app.g_vars.items():
+            v.set(g in ("DOUBLE_PINCH", "REST"))
+        app.start()
+        s, t0, lost = app.s, time.time(), None
+        while app.s is s:
+            blk = app.blk
+            if lost is None and blk and blk["kind"] == "ACTIVE" and blk["gesture"] == "DOUBLE_PINCH" and blk["rep"] == 3:
+                lost = blk["block_id"]  # only this first attempt at rep 3 loses its data
+            relay.drop = bool(blk and blk["block_id"] == lost)
+            self.assertLess(time.time() - t0, 300, "session never finished")
+            self.win.update()
+            time.sleep(0.005)
+        while app.saving:  # saved off the Tk thread
+            self.win.update()
+            time.sleep(0.01)
+        meta = json.load(open(os.path.join(s.dir, "metadata", "session_metadata.json")))
+        q = json.load(open(os.path.join(s.dir, "metadata", "quality_report.json")))
+        self.assertEqual(meta["status"], "complete")
+        self.assertEqual(q["usable_reps_per_gesture"], {"DOUBLE_PINCH": 15, "REST": 15})
+        import csv
+        blocks = list(csv.DictReader(open(os.path.join(s.dir, "metadata", "blocks.csv"))))
+        active = [(b["gesture"], b["rep"]) for b in blocks if b["kind"] == "ACTIVE"]
+        self.assertEqual(sorted(active), sorted({(g, str(r)) for g in ("DOUBLE_PINCH", "REST") for r in range(1, 16)}))
+        self.assertGreaterEqual(sum(b["kind"] == "SUPERSEDED" for b in blocks), 1)  # the data-less rep 3, repeated
+        self.assertEqual(meta["superseded_blocks"], [int(b["block_id"]) for b in blocks if b["kind"] == "SUPERSEDED"])
+
+    def test_lost_watch_pauses_instead_of_looping(self):
+        """Reps keep losing their data: after 3 in a row the session pauses with an instruction (no silent loop)."""
+        import time
+        relay = LateRelay(0.0)
+        self.addCleanup(relay.close)
+        app = self._app("--port", "0", "--ctrl-port", str(relay.port), "--scale", "0.2")
+        app.v_pid.set("P1")
+        app.v_name.set("T")
+        app.v_mode.set("REPS")
+        app.start()
+        self._pump(app, lambda a: a.s.blocks, "first rep")
+        t0 = time.time()
+        while not app.paused:  # connected, but every GO window loses its data
+            relay.drop = bool(app.blk and app.blk["kind"] == "ACTIVE")
+            self.assertLess(time.time() - t0, 60, "never paused")
+            self.win.update()
+            time.sleep(0.005)
+        relay.drop = False
+        self.assertEqual(app.fails, 3)
+        self.assertIn("3 reps in a row lost watch data", app.v["instr"].get())
+        relay.drop = True  # and with no data at all the screen says so (it does not freeze silently)
+        t0 = time.time()
+        while app.s.watch_status()[0]:
+            self.assertLess(time.time() - t0, 10)
+            self.win.update()
+            time.sleep(0.005)
+        app.toggle_pause()  # Resume
+        for _ in range(30):
+            self.win.update()
+            time.sleep(0.01)
+        self.assertEqual(app.v["stat"].get(), "WAITING FOR WATCH")
+        self.assertIn("NO DATA", app.v_stream.get())
+        self._end_early_twice(app, app.s)
+
     def test_wrist_is_chosen_per_session(self):
         with open(os.path.join(self.root, "participants.csv")) as f:
             before = f.read()
@@ -390,7 +485,7 @@ class StudioGuiTests(unittest.TestCase):
             for pid, wrist in (("P002", "right"), ("P001", "left")):
                 app.v_pid.set(pid)
                 self.assertEqual(app.v_wrist.get(), wrist, pid)  # defaults to the registered wrist
-            self.assertTrue(app.cb_pid.winfo_manager() and app.nf.winfo_manager() == "")  # shown without "New…"
+            self.assertTrue(app.cb_pid.winfo_manager() and app.nf.winfo_manager() == "")  # known ID: no new-person fields
             app.v_wrist.set("right")
         app, s = self._start("DOT", lambda app: app.s.blocks, setup=setup)
         self.assertEqual((s.meta["wrist"], app.wrist), ("right", "right"))
@@ -439,6 +534,144 @@ class StudioGuiTests(unittest.TestCase):
         app, s = self._start("REPS", lambda app: app.phase == "count", "--scale", "0.2")
         meta, blocks, _ = self._end_early_twice(app, s)
         self.assertEqual((meta["status"], meta["mode"], blocks), ("ended_early", "REPS", []))
+
+
+class LateDataTests(unittest.TestCase):
+    """The watch's Wi-Fi delivers in bursts, often seconds late. Neither may look like 'no watch' or an empty plot."""
+
+    def test_short_delivery_gap_is_still_connected(self):
+        import types, studio
+        from receiver import now_ns
+        s = studio.StudioSession.__new__(studio.StudioSession)
+        for age_s, ok in ((0.2, True), (1.5, True), (2.9, True), (3.5, False)):
+            s.rx = types.SimpleNamespace(offset=123, last_packet_ns=now_ns() - int(age_s * 1e9), stats=lambda: "")
+            self.assertEqual(s.watch_status()[0], ok, age_s)
+        s.rx = types.SimpleNamespace(offset=None, last_packet_ns=now_ns(), stats=lambda: "")
+        self.assertFalse(s.watch_status()[0])  # never synced: not connected
+
+    def test_plot_window_follows_the_newest_data(self):
+        import studio_gui
+        now = 100 * 10**9
+        late = [(now - 6 * 10**9 - k * 10**7, "acc", 0.0, 0.0, 9.8) for k in range(800)]  # 8 s of data, 6 s late
+        pts, ref, delay = studio_gui.plot_window(late, now)
+        self.assertEqual(ref, now - 6 * 10**9)
+        self.assertAlmostEqual(delay, 6.0)
+        self.assertTrue(pts and all(ref - 5 * 10**9 <= p[0] <= ref for p in pts))  # last 5 s of what arrived
+        self.assertEqual(len(pts), 501)
+        self.assertEqual(studio_gui.plot_window([], now), ([], None, None))  # nothing: no fabricated signal
+
+
+class LateRelay:
+    """Between the Studio and a fake watch: pings and pongs pass at once, data packets arrive `delay` s late
+    (like the watch's bursty Wi-Fi) and are dropped while `drop` is set."""
+
+    def __init__(self, delay):
+        import heapq, socket, threading, time, fake_watch
+        self.delay, self.drop, self.stop = delay, False, threading.Event()
+        self.w = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        self.w.bind(("127.0.0.1", 0))
+        self.r = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        self.r.bind(("127.0.0.1", 0))
+        self.r.settimeout(0.005)
+        self.port = self.r.getsockname()[1]
+        threading.Thread(target=fake_watch.run, args=(self.stop, self.w), daemon=True).start()
+        q, studio_addr = [], [None]
+
+        def loop():
+            while not self.stop.is_set():
+                try:
+                    data, addr = self.r.recvfrom(65535)
+                    if addr == self.w.getsockname():
+                        if data.startswith(b"GWG_PONG"):
+                            self.r.sendto(data, studio_addr[0])
+                        elif not self.drop:
+                            heapq.heappush(q, (time.monotonic() + self.delay, id(data), data))
+                    else:
+                        studio_addr[0] = addr
+                        self.r.sendto(data, self.w.getsockname())
+                except (socket.timeout, ConnectionResetError):
+                    pass
+                while q and q[0][0] <= time.monotonic() and studio_addr[0]:
+                    self.r.sendto(heapq.heappop(q)[2], studio_addr[0])
+        threading.Thread(target=loop, daemon=True).start()
+
+    def close(self):
+        import time
+        self.stop.set()
+        time.sleep(0.05)
+        self.w.close()
+        self.r.close()
+
+
+class ParticipantStorageTests(unittest.TestCase):
+    """ID + name + session: root/<ID>_<Name>/Session_<N>; the ID stays the participant key; old recordings untouched."""
+
+    def _session(self, root, pid, name, blocks=1):
+        import socket, threading, time, fake_watch, studio
+        from receiver import now_ns
+        w = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        w.bind(("127.0.0.1", 0))
+        stop = threading.Event()
+        threading.Thread(target=fake_watch.run, args=(stop, w), daemon=True).start()
+        proto = sp.load_studio(os.path.join(REPO, "protocols", "studio_gestures.json"))
+        plan = sp.reps_plan({**proto, "reps": 1, "rep_s": 0.5, "reset_s": 0.3}, ["DOUBLE_PINCH"])[:blocks]
+        s = studio.StudioSession(root, pid, {"wrist": "left"}, "REPS", "SITTING", plan, proto, watch_ip="127.0.0.1",
+                                 port=0, ctrl_port=w.getsockname()[1], name=name)
+        t0 = time.time()
+        while not s.watch_status()[0]:
+            self.assertLess(time.time() - t0, 5)
+            time.sleep(0.05)
+        for _ in plan:
+            b = s.begin_block()
+            while now_ns() < b["end_laptop_ns"]:
+                time.sleep(0.02)
+            s.end_block(b)
+        s.close()
+        stop.set()
+        time.sleep(0.05)  # the fake watch thread leaves its socket loop before the socket closes
+        w.close()
+        return s
+
+    def test_folders_sessions_and_metadata(self):
+        import csv, hashlib, studio, block_session
+        root = tempfile.mkdtemp()
+        old = os.path.join(root, "P001", "session_001", "raw")  # an existing recording in the old layout
+        os.makedirs(old)
+        with open(os.path.join(old, "sensor_stream.csv"), "w") as f:
+            f.write("old data\n")
+        digest = hashlib.md5(open(os.path.join(old, "sensor_stream.csv"), "rb").read()).hexdigest()
+
+        self.assertEqual(studio.participant_folder("P1", "Tanishka"), "P1_Tanishka")
+        self.assertEqual(studio.participant_folder("P3", " Ana  Maria "), "P3_Ana_Maria")
+        for pid, name in (("1", "Tanishka"), ("P1", ""), ("P1", "../x")):
+            with self.assertRaises(ValueError):
+                studio.participant_folder(pid, name)
+
+        s1 = self._session(root, "P1", "Tanishka")
+        s2 = self._session(root, "P1", "Tanishka")
+        s3 = self._session(root, "P2", "Kashish")
+        self.assertEqual(os.path.relpath(s1.dir, root), os.path.join("P1_Tanishka", "Session_1"))
+        self.assertEqual(os.path.relpath(s2.dir, root), os.path.join("P1_Tanishka", "Session_2"))
+        self.assertEqual(os.path.relpath(s3.dir, root), os.path.join("P2_Kashish", "Session_1"))
+        m = json.load(open(os.path.join(s2.dir, "metadata", "session_metadata.json")))
+        self.assertEqual((m["participant"], m["participant_id"], m["participant_name"], m["session_number"]),
+                         ("P1", "P1", "Tanishka", 2))  # the ID (not P1_Tanishka) stays the participant key
+        self.assertEqual(m["metadata"]["participant_folder"], "P1_Tanishka")
+        seg = next(f for f in os.listdir(os.path.join(s1.dir, "segments")))
+        rows = list(csv.DictReader(open(os.path.join(s1.dir, "segments", seg))))
+        self.assertTrue(rows and {r["participant"] for r in rows} == {"P1"})
+        with self.assertRaises(ValueError):  # P1 is Tanishka: another name for the same ID is refused
+            self._session(root, "P1", "Rahul")
+        self.assertFalse(os.path.exists(os.path.join(root, "P1_Rahul")))
+
+        # the existing dataset loader still finds every session (old and new layout); old files untouched
+        block_session.rebuild_combined(root, include_simulated=True)
+        man = list(csv.DictReader(open(os.path.join(root, "segment_manifest_all.csv"))))
+        self.assertEqual({(r["participant"], r["session"]) for r in man},
+                         {("P1", "Session_1"), ("P1", "Session_2"), ("P2", "Session_1")})
+        self.assertEqual(hashlib.md5(open(os.path.join(old, "sensor_stream.csv"), "rb").read()).hexdigest(), digest)
+        with open(os.path.join(root, "participants.csv")) as f:
+            self.assertNotIn("Tanishka", f.read())  # participants.csv keeps IDs only, as before
 
 
 if __name__ == "__main__":

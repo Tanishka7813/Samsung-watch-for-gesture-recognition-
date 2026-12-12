@@ -207,11 +207,20 @@ Only the **central instruction** changes with the workflow: **FORWARD** (red whi
 
 | Mode | What the participant does | Segment labels (`kind`) |
 |---|---|---|
-| Gesture reps (`REPS`) | Same flow as the repetition protocol: name, clip, 3-2-1, GO (2.5 s), RESET (2 s); 15 reps per ticked gesture; REST has no RESET. A rep with under 80 % of the expected samples is redone | gesture name (`ACTIVE`), `RESET` |
+| Gesture reps (`REPS`) | Same flow as the repetition protocol: name, clip, 3-2-1, GO (2.5 s), RESET (2 s); REST holds 3 s, no RESET. Exactly 15 accepted reps per ticked gesture (see "Exactly 15" below) | gesture name (`ACTIVE`), `RESET`, repeated attempts `SUPERSEDED` |
 | Free activity (`FREE`) | Does an activity for 30-60 s at a time (sitting: typing, mouse, drinking, talking, scratching, check watch, phone; standing: talking, check watch, pointing, pockets; walking: walk, walk check watch, carry). About once a minute a red "DO <GESTURE> NOW" appears for 3 s | `FREE_<ACTIVITY>` (`FREE`), `PROMPTED_<GESTURE>` (`PROMPTED`) |
 | Dot following (`DOT`) | Moves the forearm so the cursor follows a dot on a 600 px canvas: 2 s hold at the centre, move in one of 8 directions at SLOW or FAST speed, 1.5 s hold at the end, return to the centre. A quarter of the trials ask for a gesture: during the end hold (which then lasts 3.5 s) or early in a SLOW move | `DOT_<DIRECTION>_<SPEED>` (`DOT`), `DOT_HOLD` (`DOT_HOLD`), `DOT_RETURN` (`DOT_RETURN`), `DOT_HOLD_<GESTURE>` (`DOT_HOLD`) / `DOT_MOVE_<DIRECTION>_<GESTURE>` (`DOT`) for prompted trials |
 
 An optional "Show my dot" ring shows the participant's own calibrated cursor on the canvas. It needs a calibration profile for that participant; without one it stays disabled. If the live dot fails during a session, it is turned off and the error is saved as `live_dot_error`; the raw recording continues.
+
+**Participant Information (2026-12-12).** Three separate fields:
+- **Participant ID**, e.g. `P1`: the stable key. It is the `participant` value in every segment, manifest and metadata file, and in `participants.csv`. The Studio suggests the next free `P<n>`; older `P001`-style IDs still work.
+- **Participant Name**, e.g. `Tanishka`: names the storage folder and is saved as `participant_name` in the session metadata. One ID belongs to one name; a different name for a stored ID is refused.
+- **Session**: the next session number of that participant, shown before Start and during the session.
+
+Sessions are stored as `data/participants/<ID>_<Name>/Session_<N>/`, for example `P1_Tanishka/Session_1`, then `Session_2`; a session folder is never reused. Recordings made before this change keep their old folders (`P001/session_001`). `segment_manifest_all.csv` and `combined_labelled.csv` include both layouts.
+
+**Exactly 15 (REPS).** A rep is judged only after its watch data has arrived (the watch's Wi-Fi can deliver seconds late), by the same rule segmentation uses later: under 80 % of the expected samples, or a gap over 1 s, is FAIL. A FAIL rep is recorded again straight away. Redo also records the last rep again. The earlier attempt keeps its data with `kind` `SUPERSEDED`, and its block IDs are in `superseded_blocks` in the session metadata. Each gesture therefore ends with exactly 15 `ACTIVE` reps, and `usable_reps_per_gesture` counts only those. Training should use `kind == ACTIVE` for gesture reps. If 3 reps in a row lose their data, the session pauses and asks to check the watch.
 
 **Postures.** SITTING, STANDING or WALKING, stored in the metadata. WALKING allows FREE only (the REPS and DOT buttons are greyed out). Before a walking session the gesture clips are shown once.
 
@@ -237,7 +246,7 @@ The design spec said about 15 fps; the clips are made at 25 fps (`hand_demo.FPS`
 
 **Output.** The session layout is the same as for block sessions (`segments/`, `raw/`, manifest, `quality_report.json`, `session_metadata.json`), plus:
 - `raw/target.csv` (DOT only, about 60 rows per second): `laptop_ns,x,y,vx,vy,phase`, the dot's position and velocity in px, relative to the canvas centre (y < 0 is up, which is forearm FORWARD).
-- New metadata fields: `mode`, `posture`, `gestures_ticked`, `studio_version`, `live_dot_shown`, `live_dot_error`, `demo_clips`, `minutes` (FREE), `plan` (the block plan used), and `time_scale` for time-compressed test runs.
+- New metadata fields: `participant_id`, `participant_name`, `session_number`, `superseded_blocks`, `mode`, `posture`, `gestures_ticked`, `studio_version`, `live_dot_shown`, `live_dot_error`, `demo_clips`, `minutes` (FREE), `plan` (the block plan used), and `time_scale` for time-compressed test runs.
 - Posture and mode are not in the segment files: join on participant + session with `session_metadata.json`. There `mode` and `posture` are top-level (and also under `metadata`); `gestures_ticked`, `studio_version` and the wrist used are under `metadata`.
 - Prompt events (`prompt`) in the session events, one per prompted FREE or DOT block.
 - `usable_reps_per_gesture` in `quality_report.json` for REPS sessions.

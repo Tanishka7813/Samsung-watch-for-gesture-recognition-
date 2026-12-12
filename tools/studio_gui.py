@@ -1,6 +1,7 @@
 """Collection Studio GUI (Tk): setup panel, a REPS / FREE / DOT main area and live plots. Started by tools/studio.py.
 
-The dot is display only: nothing here moves the OS cursor. No participant names are asked for or stored.
+The dot is display only: nothing here moves the OS cursor. The participant ID (P1, ...) is the key in every file;
+the name only names the storage folder (<ID>_<Name>/Session_<N>) and the session metadata.
 """
 import csv, json, os, random, re, sys, threading, time
 import tkinter as tk
@@ -9,16 +10,14 @@ from tkinter import ttk, messagebox
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import hand_demo  # noqa: E402
 from block_session import REPO  # noqa: E402
-from collect import next_participant_id  # noqa: E402
 from receiver import now_ns  # noqa: E402
-from studio import StudioSession  # noqa: E402
+from studio import JUDGE_WAIT_S, StudioSession, PID_RE, participant_folder, name_conflict, next_session_number  # noqa: E402
 from studio_live import LiveDot, calibration  # noqa: E402
 from studio_plan import (MODES, POSTURES, allowed, standard_session, load_studio, reps_plan, free_plan,  # noqa: E402
                          dot_plan, target_state)
 
 PROTOS = {"REPS": "studio_gestures.json", "FREE": "studio_free.json", "DOT": "studio_dot.json"}
 MODE_NAMES = {"REPS": "Gesture reps", "FREE": "Free activity", "DOT": "Dot following"}
-NEW = "New…"
 CANVAS = 600
 PROMPT_S = 3.0  # the FREE prompt stays on screen this long
 MIN_S = 0.3     # --scale keeps every block at least this long so the watch still delivers samples
@@ -26,11 +25,13 @@ DOT_R, LIVE_R = 14, 10
 BG = "#fafaf8"
 
 
-def next_session_no(root, pid):  # the number block_session.new_session_dir will give, without creating the folder
-    base = os.path.join(root, pid)
-    nums = [int(m.group(1)) for d in (os.listdir(base) if os.path.isdir(base) else [])
-            if (m := re.fullmatch(r"session_(\d+)", d))]
-    return max(nums, default=0) + 1
+def plot_window(pts, now):
+    """The last 5 s of data that has arrived, ending at the newest sample (not at 'now': late Wi-Fi bursts would push
+    everything off the plot). Returns (points, newest laptop_ns, delay s); ([], None, None) when nothing arrived."""
+    if not pts:
+        return [], None, None
+    ref = max(p[0] for p in pts)
+    return [p for p in pts if p[0] >= ref - 5 * 10**9], ref, (now - ref) / 1e9
 
 
 def mmss(sec):
@@ -47,6 +48,7 @@ class App:
         self.ip_file = os.path.join(a.root, "last_watch_ip.txt")
         self.gp = load_studio(os.path.join(REPO, "protocols", PROTOS["REPS"]))  # names and instructions of gestures
         self.s, self.mode, self.phase, self.queue, self.ticks, self.shot_done = None, None, "setup", [], 0, False
+        self.saving = None  # the save thread of the session that just ended
         win.title("Collection Studio")
         win.geometry("1360x960")
         win.columnconfigure(1, weight=1)
@@ -61,7 +63,9 @@ class App:
             self.v_posture.set(a.posture)
             self.v_mode.set(a.autostart)
             if a.pid:
-                (self.v_pid if a.pid in self.parts else self.new_pid).set(a.pid)
+                self.v_pid.set(a.pid)
+            if not self.v_name.get():
+                self.v_name.set(a.name or "Test")
             win.after(300, self.start)
             if a.end_early:
                 win.after(int(a.end_early * 1000), self.end_early)
@@ -80,27 +84,32 @@ class App:
             self.setup.append(w)
             return w
 
-        head("Participant")
+        head("Participant Information")
         self.parts = self._participants()
-        self.v_pid = tk.StringVar(value=NEW)
-        self.cb_pid = lock(ttk.Combobox(L, textvariable=self.v_pid, values=list(self.parts) + [NEW], state="readonly",
-                                        width=14))
-        self.cb_pid.pack(anchor="w")
+        self.pf = pf = ttk.Frame(L)
+        pf.pack(anchor="w")
+        self.v_pid, self.v_name, self.v_sess = tk.StringVar(value=self.suggest_pid()), tk.StringVar(), tk.StringVar()
+        ttk.Label(pf, text="Participant ID").grid(row=0, column=0, sticky="w", padx=(0, 6))
+        self.cb_pid = lock(ttk.Combobox(pf, textvariable=self.v_pid, values=list(self.parts), width=14))
+        self.cb_pid.grid(row=0, column=1, sticky="w")
+        ttk.Label(pf, text="Participant Name").grid(row=1, column=0, sticky="w", padx=(0, 6))
+        lock(ttk.Entry(pf, textvariable=self.v_name, width=17)).grid(row=1, column=1, sticky="w")
+        ttk.Label(pf, text="Session").grid(row=2, column=0, sticky="w", padx=(0, 6))
+        ttk.Label(pf, textvariable=self.v_sess).grid(row=2, column=1, sticky="w")
         self.v_wrist, self.v_hand, self.v_age = tk.StringVar(value="left"), tk.StringVar(value="right"), tk.StringVar()
         wf = ttk.Frame(L)  # the wrist can change from session to session: always shown, defaults to the registered one
         wf.pack(anchor="w")
         ttk.Label(wf, text="Wrist (this session)").pack(side="left", padx=(0, 6))
         lock(ttk.Combobox(wf, textvariable=self.v_wrist, values=["left", "right"], width=7, state="readonly")).pack(side="left")
         self.nf = nf = ttk.Frame(L)  # shown only for a new participant
-        self.new_pid = tk.StringVar(value=next_participant_id(self.a.root)[0])
-        ttk.Label(nf, text="New ID").grid(row=0, column=0, sticky="w")
-        ttk.Label(nf, textvariable=self.new_pid).grid(row=0, column=1, sticky="w")
+        ttk.Label(nf, text="New participant").grid(row=0, column=0, columnspan=2, sticky="w")
         for r, (lbl, var, vals) in enumerate((("Dominant hand", self.v_hand, ["right", "left", "both"]),
                                               ("Age band", self.v_age, ["", "<18", "18-29", "30-44", "45-59", "60+"])), 1):
             ttk.Label(nf, text=lbl).grid(row=r, column=0, sticky="w", padx=(0, 6))
             cb = lock(ttk.Combobox(nf, textvariable=var, values=vals, width=7, state="readonly"))
             cb.grid(row=r, column=1, sticky="w")
         self.v_pid.trace_add("write", lambda *_: self.on_pid())
+        self.v_name.trace_add("write", lambda *_: self.show_session_no())
 
         head("Watch IP")
         row = ttk.Frame(L)
@@ -218,14 +227,36 @@ class App:
     def disp(self, g):
         return self.gp["display"].get(g, g.replace("_", " "))
 
+    def suggest_pid(self):  # the next free P<n> (P1, P2, ...), counting every ID used so far
+        nums = [int(m.group(1)) for i in self.parts if (m := re.fullmatch(r"P(\d+)", i))]
+        return f"P{max(nums, default=0) + 1}"
+
+    def stored_name(self, pid):  # the name an ID is already stored under (its <ID>_<Name> folder), if any
+        for d in (sorted(os.listdir(self.a.root)) if os.path.isdir(self.a.root) else []):
+            if d.startswith(pid + "_") and os.path.isdir(os.path.join(self.a.root, d)):
+                return d[len(pid) + 1:].replace("_", " ")
+        return ""
+
+    def show_session_no(self):
+        pid, name = self.v_pid.get().strip().upper(), self.v_name.get().strip()
+        try:
+            self.v_sess.set(f"Session {next_session_number(self.a.root, participant_folder(pid, name))}")
+        except ValueError:
+            self.v_sess.set("–")
+
     def on_pid(self):
-        new = self.v_pid.get() == NEW
+        pid = self.v_pid.get().strip().upper()
+        new = pid not in self.parts
         if new:
-            self.nf.pack(anchor="w", pady=2, after=self.cb_pid)
+            self.nf.pack(anchor="w", pady=2, after=self.pf)
         else:
             self.nf.pack_forget()
-            self.v_wrist.set(self.parts.get(self.v_pid.get(), {}).get("wrist") or "left")
-        ok = not new and LiveDot.for_participant(self.v_pid.get(), self.cal_root) is not None
+            self.v_wrist.set(self.parts.get(pid, {}).get("wrist") or "left")
+        known = self.stored_name(pid)
+        if known:
+            self.v_name.set(known)
+        self.show_session_no()
+        ok = not new and LiveDot.for_participant(pid, self.cal_root) is not None
         self.cb_live.state(["!disabled"] if ok else ["disabled"])
         if not ok:
             self.v_live.set(False)
@@ -304,10 +335,17 @@ class App:
 
     # --- session control ---------------------------------------------------------------------------------
     def start(self):
-        new = self.v_pid.get() == NEW
-        pid = (self.new_pid.get() if new else self.v_pid.get()).strip().upper()
-        if not re.fullmatch(r"P\d{3}", pid):
-            return self.error("Participant", "Use an anonymous ID like P001 (no names).")
+        pid, name = self.v_pid.get().strip().upper(), " ".join(self.v_name.get().split())
+        new = pid not in self.parts
+        if not re.fullmatch(PID_RE, pid):
+            return self.error("Participant ID", "Use an ID like P1 (P followed by digits).")
+        try:
+            folder = participant_folder(pid, name)
+        except ValueError:
+            return self.error("Participant Name", "Enter the participant's name (it must start with a letter).")
+        other = name_conflict(self.a.root, pid, name)
+        if other:
+            return self.error("Participant", f"{pid} is already stored as {other}. Use that name, or another ID.")
         meta = ({"handedness": self.v_hand.get(), "age_band": self.v_age.get()} if new else
                 {k: self.parts[pid].get(k, "") for k in ("handedness", "age_band")})
         meta["wrist"] = self.v_wrist.get()  # participants.csv keeps the registered wrist; the session records this one
@@ -321,10 +359,10 @@ class App:
             minutes = min(max(int(self.v_min.get()), 2), 15)
         except ValueError:
             return self.error("Free activity minutes", "Enter a whole number from 2 to 15.")
-        if not new and not self.quiet and not messagebox.askyesno(
-                "Participant", f"Record as {pid}, session_{next_session_no(self.a.root, pid):03d}?"):
+        if not self.quiet and not messagebox.askyesno(
+                "Participant", f"Record as {pid} · {name} · Session {next_session_number(self.a.root, folder)}?"):
             return
-        self.job = {"pid": pid, "meta": meta, "ticked": ticked, "prompts": prompts, "posture": posture,
+        self.job = {"pid": pid, "name": name, "meta": meta, "ticked": ticked, "prompts": prompts, "posture": posture,
                     "minutes": minutes, "live": self.v_live.get()}
         self.wrist = meta.get("wrist") or "left"
         self.queue = list(runs)
@@ -354,13 +392,14 @@ class App:
         try:
             self.s = StudioSession(self.a.root, j["pid"], j["meta"], mode, j["posture"], plan, proto,
                                    watch_ip=self.v_ip.get().strip() or None, port=self.a.port, ctrl_port=self.a.ctrl_port,
-                                   live=live, gestures_ticked=j["ticked"])
+                                   live=live, gestures_ticked=j["ticked"], name=j["name"])
         except OSError as e:
             self.queue = []
             self.lock(False)
             return self.error("Network", f"Could not open the UDP port: {e}\nIs receiver.py or another collector running?")
         self.mode, self.blk, self.it, self.paused, self.frames = mode, None, None, False, None
         self.last_g = self.announced = self.redone = self.act = None
+        self.pending, self.fails = None, 0
         self.retries, self.force_intro, self.prompted, self.span_end, self.prompt_until = 0, False, False, 0.0, 0.0
         self.live_xy, self.live_t, self.t_start = [0.0, 0.0], time.monotonic(), time.monotonic()
         self.b_pause.config(text="Pause")
@@ -378,21 +417,12 @@ class App:
         self.paused = not self.paused
         self.b_pause.config(text="Resume" if self.paused else "Pause")
 
-    @staticmethod
-    def requeue(s):
-        """Queue the rep just recorded again. block_session.retry_last_rep can't when it is block 1 and no RESET follows
-        (REST: its plan[i-2:i] is empty), so the GUI inserts that copy itself."""
-        n = len(s.plan)
-        s.retry_last_rep()
-        if len(s.plan) == n:
-            i = len(s.blocks)
-            s.plan.insert(i, dict(s.plan[i - 1]))
-
     def redo(self):
         s = self.s
         b = s.blocks[-1]
-        self.requeue(s)
-        self.retries += 1
+        s.requeue(b)  # b is superseded: its repetition is recorded again, so the gesture still gets exactly `reps`
+        if self.pending is b:
+            self.pending = None
         self.redone = b["block_id"]
         self.text(last=f"{self.disp(b['gesture'])} rep {b['rep']} will be redone")
         if self.phase in ("demo", "count"):  # the next gesture's clip or countdown is on: show the redone rep's intro instead
@@ -409,9 +439,33 @@ class App:
             self.blk = None
         self.prompt.place_forget()
         self.note("Saving…")
-        self.win.update_idletasks()  # redraw only: no events (ticks, clicks) run while the session closes
-        report = s.close(ended_early=early, extra={**({"time_scale": self.k} if self.k != 1 else {}),
-                                                   **({"minutes": self.minutes} if self.mode == "FREE" else {})})
+        extra = {**({"time_scale": self.k} if self.k != 1 else {}), **({"minutes": self.minutes} if self.mode == "FREE" else {})}
+        out, t0 = {}, time.monotonic()
+
+        def save():  # off the Tk thread: close waits for late data, segments and rebuilds the dataset (seconds)
+            try:
+                out["report"] = s.close(ended_early=early, extra=extra)
+            except Exception as e:  # shown, never swallowed; the raw files are already on disk
+                out["error"] = e
+        th = threading.Thread(target=save, name="studio-save")  # not a daemon: closing the app waits for the save
+        th.start()
+        self.saving = th
+
+        def done():
+            if th.is_alive():
+                self.note(f"Saving… {time.monotonic() - t0:.0f} s")
+                return self.win.after(100, done)
+            self.saving = None
+            self.saved(s, early, out)
+        self.win.after(100, done)
+
+    def saved(self, s, early, out):
+        if "error" in out:
+            self.queue = []
+            self.lock(False)
+            return self.error("Saving", f"The session's raw data is in {s.dir}, but processing failed:\n{out['error']!r}\n"
+                                        f"Re-run it with: block_session.py --resegment \"{s.dir}\"")
+        report = out["report"]
         print("SESSION", s.dir, json.dumps({k: v for k, v in report.items() if k != "blocks"}), flush=True)
         if not self.quiet:
             bad = [b for b in report["blocks"] if b["quality"] != "OK"]
@@ -426,9 +480,9 @@ class App:
         if self.queue:
             return self.next_session()
         self.parts = self._participants()
-        self.cb_pid.config(values=list(self.parts) + [NEW])
+        self.cb_pid.config(values=list(self.parts))
         self.v_pid.set(self.job["pid"])
-        self.new_pid.set(next_participant_id(self.a.root)[0])
+        self.show_session_no()  # the next session number of this participant
         self.lock(False)
         self.show_mode(self.v_mode.get())
         if self.a.autostart:
@@ -440,6 +494,8 @@ class App:
             self.finish(True)
 
     def on_close(self):
+        if getattr(self, "saving", None):
+            return self.note("Saving… - the window closes after the session is saved")
         if self.s:
             self.end_early()
         else:
@@ -480,15 +536,18 @@ class App:
             src = (s.rx.watch or "?") + ("  (SIMULATED - not real data)" if (s.rx.watch or "").startswith("127.") else "")
             self.v_stream.set(f"{'● streaming from' if ok else '○ NO DATA from'} {src}\n"
                               f"acc {hz['acc']} Hz   gyro {hz['gyro']} Hz\n{stats}")
-            self.v_prog.set(f"{s.pid} / {s.session}  {MODE_NAMES[self.mode]}  {self.job['posture'].lower()}\n"
+            self.v_prog.set(f"{s.pid} · {s.name} · Session {s.session_number}  {MODE_NAMES[self.mode]}  {self.job['posture'].lower()}\n"
                             + self.progress(s) + f"   elapsed {mmss(time.monotonic() - self.t_start)}")
         self.maybe_shot()
 
     def draw_plots(self, s):
-        pts, t = s.recent(5), now_ns()
+        pts, t, delay = plot_window(s.recent(15), now_ns())  # recent(15): the whole 10 s buffer, even when late
         for sn, (cv, lines, rng) in self.plots.items():
             sp = [p for p in pts if p[1] == sn]
-            if len(sp) < 2:
+            if len(sp) < 2:  # nothing to draw: say so instead of leaving an old trace that looks live
+                for ln in lines:
+                    cv.coords(ln, 0, 0, 0, 0)
+                cv.itemconfig(rng, text="NO DATA", fill="#c62828")
                 continue
             W, H = int(cv["width"]), int(cv["height"])
             vals = [v for p in sp for v in p[2:5]]
@@ -496,12 +555,15 @@ class App:
             span = (hi - lo) or 1.0
             for i, ln in enumerate(lines):
                 cv.coords(ln, *[c for p in sp for c in ((p[0] - t) / 5e9 * W + W, H - 6 - (p[2 + i] - lo) / span * (H - 28))])
-            cv.itemconfig(rng, text=f"{lo:+.1f} … {hi:+.1f}")
-        return {sn: sum(1 for p in pts if p[1] == sn and p[0] >= t - 1e9) for sn in ("acc", "gyro")}
+            late = delay > 1.0  # shown, not hidden: the trace is real data that arrived late
+            cv.itemconfig(rng, text=f"{lo:+.1f} … {hi:+.1f}" + (f"   ({delay:.1f} s behind)" if late else ""),
+                          fill="#e65100" if late else "#555")
+        # samples per sensor in the newest second of data (the sensor rate, even when the delivery is late)
+        return {sn: 0 if t is None else sum(1 for p in pts if p[1] == sn and p[0] >= t - 1e9) for sn in ("acc", "gyro")}
 
     def progress(self, s):
         if self.mode == "REPS":
-            done = sum(b["kind"] == "ACTIVE" for b in s.blocks) - self.retries
+            done = sum(s.accepted_reps().values()) - (1 if self.pending else 0)
             return f"reps {done} / {len(self.job['ticked']) * s.proto['reps']}"
         if self.mode == "FREE":
             return f"recorded {mmss(sum(b['end_laptop_ns'] - b['start_laptop_ns'] for b in s.blocks) / 1e9)} / " \
@@ -578,27 +640,46 @@ class App:
         b = self.blk
         s.end_block(b)
         self.blk = None
-        if b["kind"] == "ACTIVE":
+        if b["kind"] == "ACTIVE":  # judged later, once its watch data has arrived (see resolve_pending)
             self.last_g = b["gesture"]
-            expected = (b["end_laptop_ns"] - b["start_laptop_ns"]) / 1e9 * 100
-            got = min(s.live["acc"], s.live["gyro"])
-            if s.needs_retry(b):  # watch data missing: the same rep again (the attempt stays, marked by quality)
-                self.requeue(s)
-                self.retries += 1
-                self.redone = b["block_id"]
-                self.text(last=f"{self.disp(b['gesture'])} rep {b['rep']}: only {got}/{expected:.0f} samples from the watch "
-                               "- this rep will be repeated")
-            else:
-                self.text(last=f"{self.disp(b['gesture'])} rep {b['rep']}/{s.proto['reps']} saved (~{got} samples per sensor)")
+            self.pending, self.t_pending = b, time.monotonic()
         nxt = s.next_item()
         if nxt and nxt["kind"] == "RESET":  # RESET starts right away
             self.header(nxt["gesture"], nxt["rep"], "  ✓")
             return self.r_begin(s, nxt)
         self.set_phase("wait")
 
+    def resolve_pending(self, s):
+        """Judge the last ACTIVE rep by segment_session's rule once its data is in; repeat it if it FAILed.
+        Returns False while still waiting for its data."""
+        b = self.pending
+        status = s.judge(b, force=time.monotonic() - self.t_pending > JUDGE_WAIT_S * self.k)
+        if status is None:
+            self.text(stat=("RECEIVING WATCH DATA…", "#9e9e9e"), big="")
+            return False
+        self.pending = None
+        g, r, P = self.disp(b["gesture"]), b["rep"], s.proto
+        if status == "FAIL":
+            s.requeue(b)
+            self.fails += 1
+            self.redone = b["block_id"]
+            self.text(last=f"{g} rep {r}: too little watch data - this rep will be repeated")
+            if self.fails >= 3:  # don't loop silently on a bad connection
+                self.paused = True
+                self.b_pause.config(text="Resume")
+                self.text(instr="3 reps in a row lost watch data. Check the watch (Gesture Capture on screen, "
+                                "Wi-Fi on, close to the router), then click Resume.")
+        else:
+            self.fails = 0
+            self.text(last=f"{g} rep {r}/{P['reps']} saved")
+        return True
+
     def step_reps(self, s, ok, el):
         ph, it, P = self.phase, s.next_item(), s.proto
+        if ph == "wait" and self.pending and not self.resolve_pending(s):
+            return
         if ph == "wait":
+            it = s.next_item()  # (a failed rep was just queued again)
             last = self.last_g
             if last and (it is None or it["gesture"] != last) and self.announced != last:
                 self.header(last, P["reps"], "  ✓")
