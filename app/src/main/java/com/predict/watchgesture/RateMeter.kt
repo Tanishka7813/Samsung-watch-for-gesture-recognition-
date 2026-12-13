@@ -7,6 +7,9 @@ class RateMeter(private val windowNs: Long = 1_000_000_000L) {
     var hz = 0.0
         private set
 
+    /** Starts over (a new session's recording). */
+    fun reset() { start = -1L; count = 0; hz = 0.0 }
+
     /** Returns true when a new rate was computed. */
     fun onEvent(tNs: Long): Boolean {
         if (start < 0) { start = tNs; count = 0; return false }

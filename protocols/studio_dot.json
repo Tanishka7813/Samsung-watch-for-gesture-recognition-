@@ -11,8 +11,11 @@
   ],
   "speeds": {
     "SLOW": 80,
+    "NORMAL": 150,
     "FAST": 250
   },
+  "speed_s": 10,
+  "banner_s": 3,
   "return_px_s": 80,
   "travel_frac": 0.4,
   "hold_start_s": 2.0,

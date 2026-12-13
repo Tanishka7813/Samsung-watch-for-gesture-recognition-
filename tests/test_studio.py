@@ -15,8 +15,9 @@ class StudioPlanTests(unittest.TestCase):
         self.assertFalse(sp.allowed("DOT", "WALKING"))
         for m in sp.MODES:
             self.assertTrue(sp.allowed(m, "SITTING"))
-        self.assertEqual(sp.standard_session("WALKING"), [("FREE", {"minutes": 3})])
-        self.assertEqual([m for m, _ in sp.standard_session("SITTING")], ["REPS", "FREE", "DOT"])
+        self.assertEqual(sp.MODES, ("REPS", "DOT", "FREE"))  # Gesture Repetition, Dot Activity, Free Activity
+        self.assertEqual(sp.standard_session("WALKING"), [("FREE", {})])
+        self.assertEqual([m for m, _ in sp.standard_session("SITTING")], ["REPS", "DOT", "FREE"])
         self.assertEqual([m for m, _ in sp.standard_session("STANDING")], ["REPS", "FREE"])
 
     def test_reps_plan(self):
@@ -30,68 +31,25 @@ class StudioPlanTests(unittest.TestCase):
         self.assertTrue(all(i["duration_s"] == (2.5 if i["kind"] == "ACTIVE" else 2.0) for i in pinch))
         self.assertEqual([(i["gesture"], i["rep"]) for i in plan if i.get("demo")], [("DOUBLE_PINCH", 1), ("REST", 1)])
 
-    def test_free_plan_no_overlap_and_prompts(self):
+    def test_free_plan_speeds(self):
+        """Every activity at SLOW, NORMAL, FAST in that order, exactly 10 s each, labelled FREE_<ACT>_<SPEED>."""
         proto = sp.load_studio(P("studio_free.json"))
-        gs = ["DOUBLE_PINCH", "FLICK_UP", "FLICK_DOWN", "REST"]
-        plan = sp.free_plan(proto, "SITTING", gs, 5, random.Random(1))
-        self.assertAlmostEqual(sum(i["duration_s"] for i in plan), 300, delta=0.01)
-        self.assertTrue(all(i["kind"] in ("FREE", "PROMPTED") for i in plan))
-        prompted = [i for i in plan if i["kind"] == "PROMPTED"]
-        self.assertTrue(3 <= len(prompted) <= 6, len(prompted))
-        for i in prompted:
-            self.assertEqual((i["duration_s"], i["prompt_at_s"]), (4.0, 0.5))
-            self.assertIn(i["label"][len("PROMPTED_"):], gs)
-            self.assertEqual(i["gesture"], i["label"][len("PROMPTED_"):])
-        acts = set(proto["activities"]["SITTING"])
-        for i in plan:
-            if i["kind"] == "FREE":
-                self.assertTrue(i["label"].startswith("FREE_") and i["label"][5:] in acts)
-        # rebuild activity spans: consecutive same-label FREE items, PROMPTED blocks sit inside them
-        t, spans, cur = 0.0, [], None  # cur = [label, start, prompt starts]
-        for k, i in enumerate(plan):
-            if i["kind"] == "FREE":
-                if cur is None or cur[0] != i["label"]:
-                    cur = [i["label"], t, []]
-                    spans.append(cur)
-                cur.append(t + i["duration_s"])
-            else:
-                cur[2].append((t, t + i["duration_s"]))
-            t += i["duration_s"]
-        for lab, start, prompts, *ends in spans:
-            end = ends[-1]
-            for ps, pe in prompts:
-                self.assertGreaterEqual(ps - start, 10 - 1e-9)
-                self.assertGreaterEqual(end - pe, 10 - 1e-9)
-
-    def test_free_plan_minimum(self):
-        proto = sp.load_studio(P("studio_free.json"))
-        plan = sp.free_plan(proto, "SITTING", ["REST"], 2, random.Random(1))
-        self.assertGreaterEqual(sum(i["kind"] == "PROMPTED" for i in plan), 1)
-        self.assertAlmostEqual(sum(i["duration_s"] for i in plan), 120, delta=0.01)
-
-    def test_free_plan_many_seeds(self):
-        proto = sp.load_studio(P("studio_free.json"))
+        gs = ["DOUBLE_PINCH", "FLICK_UP"]
         for posture in ("SITTING", "STANDING", "WALKING"):
-            for minutes in (2, 3, 5, 7.3, 15):
-                for seed in range(20):
-                    plan = sp.free_plan(proto, posture, ["REST", "FLICK_UP"], minutes, random.Random(seed))
-                    self.assertAlmostEqual(sum(i["duration_s"] for i in plan), minutes * 60, delta=0.01)
-                    self.assertGreaterEqual(sum(i["kind"] == "PROMPTED" for i in plan), 1)
-                    t, spans = 0.0, []  # [label, start, end, prompt blocks]
-                    for i in plan:
-                        if i["kind"] == "FREE":
-                            if not spans or spans[-1][0] != i["label"] or spans[-1][2] != t:
-                                spans.append([i["label"], t, t, []])
-                            spans[-1][2] = t + i["duration_s"]
-                        else:
-                            spans[-1][3].append((t, t + i["duration_s"]))
-                            spans[-1][2] = t + i["duration_s"]
-                        t += i["duration_s"]
-                    for lab, s, e, prompts in spans:
-                        self.assertGreaterEqual(e - s, 30 - 1e-6, (posture, minutes, seed, lab))
-                        for ps, pe in prompts:
-                            self.assertGreaterEqual(ps - s, 10 - 1e-6)
-                            self.assertGreaterEqual(e - pe, 10 - 1e-6)
+            for seed in range(10):
+                plan = sp.free_plan(proto, posture, gs, None, random.Random(seed))
+                acts = proto["activities"][posture]
+                self.assertEqual(len(plan), 4 * len(acts))
+                for k in range(0, len(plan), 4):
+                    *speeds, pr = plan[k:k + 4]
+                    a = speeds[0]["activity"]
+                    self.assertIn(a, acts)
+                    self.assertEqual([(i["label"], i["kind"], i["duration_s"], i["speed"], i["banner"]) for i in speeds],
+                                     [(f"FREE_{a}_{sp_}", "FREE", 10, sp_, sp_) for sp_ in ("SLOW", "NORMAL", "FAST")])
+                    self.assertEqual((pr["kind"], pr["duration_s"], pr["prompt_at_s"]), ("PROMPTED", 4.0, 0.5))
+                    self.assertIn(pr["gesture"], gs)
+                    self.assertEqual(pr["label"], "PROMPTED_" + pr["gesture"])
+                self.assertEqual(sorted(i["activity"] for i in plan[::4]), sorted(acts))  # each activity once
 
     def test_free_plan_needs_gestures(self):
         proto = sp.load_studio(P("studio_free.json"))
@@ -99,62 +57,48 @@ class StudioPlanTests(unittest.TestCase):
             sp.free_plan(proto, "SITTING", [], 5, random.Random(1))
 
     def test_dot_plan(self):
+        """Per direction: centre hold, then SLOW / NORMAL / FAST for exactly 10 s each; 4 directions add a gesture trial."""
         proto = sp.load_studio(P("studio_dot.json"))
         gs = ["DOUBLE_PINCH", "FLICK_UP"]
-        plan = sp.dot_plan(proto, gs, random.Random(1))
-        self.assertEqual(len(plan), 16 * 4)
-        gesture_trials = 0
-        for k in range(0, len(plan), 4):
-            h0, mv, h1, ret = plan[k:k + 4]
-            self.assertEqual((h0["label"], h0["kind"], h0["duration_s"]), ("DOT_HOLD", "DOT_HOLD", 2.0))
-            self.assertEqual((ret["label"], ret["kind"]), ("DOT_RETURN", "DOT_RETURN"))
-            self.assertEqual(h1["duration_s"], 3.5 if "prompt_at_s" in h1 else 1.5)
-            self.assertEqual(mv["kind"], "DOT")
-            d = math.dist(mv["from_xy"], mv["to_xy"])
-            self.assertAlmostEqual(mv["duration_s"], d / mv["speed_px_s"], places=6)
-            labelled = [i for i in (h1, mv) if i["gesture"] in gs]
-            if labelled:
-                gesture_trials += 1
-                self.assertEqual(len(labelled), 1)
-                i = labelled[0]
-                self.assertTrue(i["label"].endswith("_" + i["gesture"]))
-                self.assertIn("prompt_at_s", i)
-                self.assertTrue(i["label"].startswith("DOT_HOLD_" if i is h1 else "DOT_MOVE_"))
-            else:
-                self.assertEqual(h1["label"], "DOT_HOLD")
-                self.assertRegex(mv["label"], r"^DOT_[A-Z_]+_(SLOW|FAST)$")
-        self.assertEqual(gesture_trials, 4)
-        fwd = next(i for i in plan if i["kind"] == "DOT" and "FORWARD" in i["label"] and "RIGHT" not in i["label"] and "LEFT" not in i["label"])
-        right = next(i for i in plan if i["kind"] == "DOT" and "RIGHT" in i["label"] and "FORWARD" not in i["label"] and "BACKWARD" not in i["label"])
-        self.assertLess(fwd["to_xy"][1], 0)
+        for seed in range(20):
+            plan = sp.dot_plan(proto, gs, random.Random(seed))
+            starts = [n for n, i in enumerate(plan) if i["label"] == "DOT_HOLD"]
+            self.assertEqual(len(starts), 8)
+            gesture_trials = 0
+            for n0, n1 in zip(starts, starts[1:] + [len(plan)]):
+                h0, *speeds = plan[n0:n0 + 4]
+                extra = plan[n0 + 4:n1]
+                self.assertEqual((h0["kind"], h0["duration_s"]), ("DOT_HOLD", 2.0))
+                d = speeds[0]["label"][len("DOT_"):-len("_SLOW")]
+                self.assertEqual([(i["label"], i["kind"], i["duration_s"], i["speed_px_s"], i["banner"]) for i in speeds],
+                                 [(f"DOT_{d}_{k}", "DOT", 10, v, k) for k, v in (("SLOW", 80), ("NORMAL", 150), ("FAST", 250))])
+                self.assertTrue(all(i["oscillate"] for i in speeds))
+                if extra:
+                    gesture_trials += 1
+                    g = extra[0]
+                    self.assertIn(g["gesture"], gs)
+                    self.assertGreaterEqual(g["duration_s"] - g["prompt_at_s"], 2.5)
+                    self.assertIn(g["label"], ("DOT_HOLD_" + g["gesture"], f"DOT_MOVE_{d}_{g['gesture']}"))
+                    if g["label"].startswith("DOT_MOVE_"):
+                        self.assertEqual((g["speed_px_s"], extra[1]["kind"]), (80, "DOT_RETURN"))
+            self.assertEqual(gesture_trials, 4)
+        fwd = next(i for i in plan if i["label"] == "DOT_FORWARD_SLOW")
+        right = next(i for i in plan if i["label"] == "DOT_RIGHT_FAST")
+        self.assertLess(fwd["to_xy"][1], 0)  # FORWARD is up on screen
         self.assertGreater(right["to_xy"][0], 0)
 
-    def test_prompts_leave_time_for_the_gesture(self):
-        """Every prompted DOT / PROMPTED FREE block has >= 2.5 s after its prompt; move-type gestures only on SLOW moves."""
-        dot, free = sp.load_studio(P("studio_dot.json")), sp.load_studio(P("studio_free.json"))
-        for seed in range(50):
-            plan = sp.dot_plan(dot, ["DOUBLE_PINCH", "FLICK_UP"], random.Random(seed))
-            asked = [i for i in plan if "prompt_at_s" in i]
-            self.assertEqual(len(asked), round(len(plan) // 4 * dot["gesture_share"]), seed)
-            for i in asked:
-                self.assertGreaterEqual(i["duration_s"] - i["prompt_at_s"], 2.5, (seed, i))
-                if i["kind"] == "DOT":
-                    self.assertEqual(i["speed_px_s"], dot["speeds"]["SLOW"], (seed, i))
-            for i in sp.free_plan(free, "SITTING", ["FLICK_UP"], 5, random.Random(seed)):
-                if i["kind"] == "PROMPTED":
-                    self.assertGreaterEqual(i["duration_s"] - i["prompt_at_s"], 2.5, (seed, i))
-
     def test_target_state(self):
-        proto = sp.load_studio(P("studio_dot.json"))
-        proto = {**proto, "gesture_share": 0}
+        """An oscillating dot goes out and back at constant speed; a hold stays put."""
+        proto = {**sp.load_studio(P("studio_dot.json")), "gesture_share": 0}
         plan = sp.dot_plan(proto, ["DOUBLE_PINCH"], random.Random(1))
-        mv = next(i for i in plan if i["label"] == "DOT_RIGHT_SLOW")
-        self.assertEqual(sp.target_state(mv, 0), (*mv["from_xy"], 80, 0))
-        end = sp.target_state(mv, mv["duration_s"])
-        self.assertEqual(end[:2], tuple(mv["to_xy"]))
-        self.assertEqual(end[2:], (80, 0))
-        hold = plan[0]
-        self.assertEqual(sp.target_state(hold, 1.0)[2:], (0, 0))
+        mv = next(i for i in plan if i["label"] == "DOT_RIGHT_SLOW")  # 240 px at 80 px/s: out 3 s, back 3 s
+        self.assertEqual(sp.target_state(mv, 0), (0.0, 0.0, 80.0, 0.0))
+        self.assertEqual(sp.target_state(mv, 1.5), (120.0, 0.0, 80.0, 0.0))
+        self.assertEqual(sp.target_state(mv, 3.0)[:2], (240.0, 0.0))
+        self.assertEqual(sp.target_state(mv, 4.5), (120.0, 0.0, -80.0, 0.0))
+        self.assertEqual(sp.target_state(mv, 6.0)[:2], (0.0, 0.0))
+        self.assertTrue(all(0 <= sp.target_state(mv, t / 10)[0] <= 240 for t in range(101)))
+        self.assertEqual(sp.target_state(plan[0], 1.0)[2:], (0, 0))
 
     def test_bad_label_rejected(self):
         with open(P("studio_gestures.json"), encoding="utf-8") as f:
@@ -513,13 +457,62 @@ class StudioGuiTests(unittest.TestCase):
         with open(os.path.join(self.root, "participants.csv")) as f:
             self.assertEqual(f.read(), before)  # the registered wrist is unchanged
 
-    def test_free_saves_minutes_and_plan(self):
-        # wait for the first block to start, not end: a FREE activity lasts 30-60 s, past _pump's 30 s limit
-        app, s = self._start("FREE", lambda app: app.blk, setup=lambda app: app.v_min.set("3"))
-        meta, _, _ = self._end_early_twice(app, s)
-        self.assertEqual(meta["minutes"], 3)
-        self.assertAlmostEqual(sum(i["duration_s"] for i in meta["plan"]), 180, delta=0.01)
+    def test_free_speeds_with_banners(self):
+        """FREE: SLOW, NORMAL, FAST blocks of the same activity, each after its speed banner (banner time not recorded)."""
+        app, s = self._start("FREE", lambda a: a.phase == "banner", "--scale", "0.2")
+        self.assertEqual(app.prompt.cget("text").split("\n")[0], "SLOW")  # the first banner names the speed
+        self._pump(app, lambda a: len(a.s.blocks) >= 4, "four blocks")
+        meta, blocks, _ = self._end_early_twice(app, s)
+        act = s.plan[0]["activity"]
+        self.assertEqual([b["label"] for b in blocks[:4]],
+                         [f"FREE_{act}_SLOW", f"FREE_{act}_NORMAL", f"FREE_{act}_FAST", s.plan[3]["label"]])
+        self.assertTrue(blocks[3]["label"].startswith("PROMPTED_"))
+        gaps = [(int(b2["start_laptop_ns"]) - int(b1["end_laptop_ns"])) / 1e9 for b1, b2 in zip(blocks[:3], blocks[1:3])]
+        self.assertTrue(all(g >= 3 * 0.2 * 0.9 for g in gaps), gaps)  # the 3 s banner (x0.2) sits between, unrecorded
         self.assertEqual([i["label"] for i in meta["plan"]], [i["label"] for i in s.plan])
+        self.assertNotIn("minutes", meta)
+
+    def test_redo_unlimited_keeps_every_attempt(self):
+        """Sidebar Redo any number of times (during or after a rep): every attempt kept, only the final one trains."""
+        import csv, time
+        from unittest import mock
+        import studio_gui
+        orig = studio_gui.reps_plan
+        with mock.patch.object(studio_gui, "reps_plan", lambda proto, g: orig({**proto, "reps": 3}, ["DOUBLE_PINCH"])):
+            app, s = self._start("REPS", lambda a: a.phase == "active", "--scale", "0.2")
+        for _ in range(2):  # twice during the rep: each time that attempt is repeated once it ends
+            self.assertTrue(app.b_redo.instate(["!disabled"]))
+            first = app.blk["block_id"]
+            app.redo()
+            self._pump(app, lambda a: a.phase == "active" and a.blk["block_id"] != first, "the redo attempt")
+        self._pump(app, lambda a: a.phase == "reset", "the reset after attempt 3")
+        app.redo()  # and once after it, during its RESET
+        t0 = time.time()
+        while app.s is s:
+            self.assertLess(time.time() - t0, 60)
+            self.win.update()
+            time.sleep(0.005)
+        while app.saving:
+            self.win.update()
+            time.sleep(0.01)
+        meta = json.load(open(os.path.join(s.dir, "metadata", "session_metadata.json")))
+        rep1 = [(a["attempt"], a["status"]) for a in meta["attempts"] if a["rep"] == 1]
+        self.assertEqual(rep1, [(1, "redone"), (2, "redone"), (3, "redone"), (4, "final")])
+        self.assertEqual(sorted((a["rep"], a["status"]) for a in meta["attempts"] if a["status"] == "final"),
+                         [(1, "final"), (2, "final"), (3, "final")])  # still exactly 3 final reps
+        q = json.load(open(os.path.join(s.dir, "metadata", "quality_report.json")))
+        self.assertEqual(q["usable_reps_per_gesture"], {"DOUBLE_PINCH": 3})
+        segs = os.listdir(os.path.join(s.dir, "segments"))
+        ids = {a["block_id"] for a in meta["attempts"]}
+        self.assertEqual(len([f for f in segs if f.startswith("DOUBLE_PINCH_")]), len(ids))  # one file per attempt
+        redone = {a["block_id"] for a in meta["attempts"] if a["status"] != "final"}
+        import block_session, studio
+        block_session.rebuild_combined(self.root, include_simulated=True)  # (simulated sessions are left out by default)
+        studio.split_review(self.root)
+        train = list(csv.DictReader(open(os.path.join(self.root, "combined_labelled.csv"))))
+        review = list(csv.DictReader(open(os.path.join(self.root, "review_redone_attempts.csv"))))
+        self.assertFalse({int(r["block_id"]) for r in train if r["kind"] in ("ACTIVE", "SUPERSEDED")} & redone)
+        self.assertEqual({int(r["block_id"]) for r in review}, redone)
 
     def test_redo_first_rest_rep_requeues_it(self):
         """REST-only session: Redo on block 1 really re-queues REST rep 1 (block_session alone can't for block 1)."""
@@ -566,6 +559,13 @@ class LateDataTests(unittest.TestCase):
             self.assertEqual(s.watch_status()[0], ok, age_s)
         s.rx = types.SimpleNamespace(offset=None, last_packet_ns=now_ns(), stats=lambda: "")
         self.assertFalse(s.watch_status()[0])  # never synced: not connected
+
+    def test_gyro_plot_minimum_zoom(self):
+        """Resting gyro noise (a few mrad/s) is not stretched over the whole plot; movement still fills it."""
+        import studio_gui
+        self.assertEqual(studio_gui.plot_range([0.002, -0.004, 0.006], "gyro"), (-0.499, 0.501))
+        self.assertEqual(studio_gui.plot_range([-3.0, 4.5], "gyro"), (-3.0, 4.5))
+        self.assertEqual(studio_gui.plot_range([9.7, 9.8], "acc"), (9.7, 9.8))  # the accelerometer plot is unchanged
 
     def test_plot_window_follows_the_newest_data(self):
         import studio_gui
@@ -619,6 +619,60 @@ class LateRelay:
         time.sleep(0.05)
         self.w.close()
         self.r.close()
+
+
+class WatchRefreshTests(unittest.TestCase):
+    """After OK on the session summary the laptop tells the watch the session is saved; the watch then clears its
+    backup of it. Unconfirmed sessions are kept and sent again later."""
+
+    def _watch(self, answer_from=1, session_reply=None):
+        import socket, threading
+        sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        sock.bind(("127.0.0.1", 0))
+        sock.settimeout(0.05)
+        got, stop = [], threading.Event()
+
+        def run():
+            while not stop.is_set():
+                try:
+                    data, addr = sock.recvfrom(256)
+                except (socket.timeout, OSError):
+                    continue
+                got.append(data.decode())
+                if len(got) >= answer_from:  # a watch that answers from its n-th message on
+                    sid = session_reply or data.decode().split()[1]
+                    sock.sendto(f"GWG_SAVED_OK {sid}".encode(), addr)
+        threading.Thread(target=run, daemon=True).start()
+        self.addCleanup(lambda: (stop.set(), sock.close()))
+        return sock.getsockname()[1], got
+
+    def test_confirm_saved_retries_until_the_watch_answers(self):
+        import studio
+        port, got = self._watch(answer_from=2)  # the first message is lost
+        self.assertTrue(studio.confirm_saved("127.0.0.1", "P1_Tanishka/Session_3", port=port, wait_s=0.2))
+        self.assertEqual(got[:2], ["GWG_SAVED P1_Tanishka/Session_3"] * 2)
+
+    def test_no_answer_or_wrong_session_is_not_confirmed(self):
+        import studio
+        port, _ = self._watch(answer_from=99)  # watch asleep / stopped: never answers
+        self.assertFalse(studio.confirm_saved("127.0.0.1", "P1_T/Session_1", port=port, tries=2, wait_s=0.1))
+        port, _ = self._watch(session_reply="P1_T/Session_9")  # an answer about another session does not count
+        self.assertFalse(studio.confirm_saved("127.0.0.1", "P1_T/Session_1", port=port, tries=2, wait_s=0.1))
+
+    def test_unconfirmed_sessions_are_kept_and_sent_again(self):
+        import threading, types
+        from unittest import mock
+        import studio_gui
+        app = types.SimpleNamespace(acks=[("w", "P1_T/Session_1")], acks_lock=threading.Lock(),
+                                    a=types.SimpleNamespace(ctrl_port=5006))
+        with mock.patch.object(studio_gui, "confirm_saved", lambda ip, sid, port: False):
+            studio_gui.App.send_acks(app)
+        self.assertEqual(app.acks, [("w", "P1_T/Session_1")])  # kept: the watch keeps its backup too
+        app.acks.append(("w", "P1_T/Session_2"))
+        sent = []
+        with mock.patch.object(studio_gui, "confirm_saved", lambda ip, sid, port: sent.append(sid) or True):
+            studio_gui.App.send_acks(app)
+        self.assertEqual((sent, app.acks), (["P1_T/Session_1", "P1_T/Session_2"], []))
 
 
 class ParticipantStorageTests(unittest.TestCase):

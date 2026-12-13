@@ -22,7 +22,7 @@ import kotlin.concurrent.thread
  * Wear OS routes traffic over the phone's Bluetooth proxy by default, so the socket is bound to an
  * explicitly requested Wi-Fi network.
  */
-class UdpStreamer(ctx: Context) {
+class UdpStreamer(ctx: Context, private val onSaved: (id: String, done: () -> Unit) -> Unit = { _, done -> done() }) {
     companion object {
         const val CTRL_PORT = 5006
         const val FLUSH_NS = 20_000_000L // one packet per 20 ms (~4 samples)
@@ -39,6 +39,7 @@ class UdpStreamer(ctx: Context) {
     @Volatile private var target: InetSocketAddress? = null
     @Volatile var status = "requesting Wi-Fi"
         private set
+    @Volatile private var lastSaved: String? = null
     private val buf = StringBuilder()
     private var seq = 0L
     private var lastFlushNs = 0L
@@ -80,7 +81,16 @@ class UdpStreamer(ctx: Context) {
             try {
                 s.receive(pkt)
                 val parts = String(pkt.data, 0, pkt.length).trim().split(' ')
-                if (parts.size == 2 && parts[0] == "GWG_PING") {
+                if (parts.size == 2 && parts[0] == "GWG_SAVED") {
+                    // The laptop saved a session: clear the backup of it. Only the laptop this watch streams to may
+                    // ask, and a repeated request (the laptop retries until it hears back) clears nothing new.
+                    val from = pkt.socketAddress
+                    if (target?.address == pkt.address) {
+                        val ok = "GWG_SAVED_OK ${parts[1]}".toByteArray()
+                        val reply = { s.send(DatagramPacket(ok, ok.size, from)) }
+                        if (parts[1] == lastSaved) reply() else onSaved(parts[1]) { lastSaved = parts[1]; runCatching { reply() } }
+                    }
+                } else if (parts.size == 2 && parts[0] == "GWG_PING") {
                     val reply = "GWG_PONG ${parts[1]} ${SystemClock.elapsedRealtimeNanos()}".toByteArray()
                     s.send(DatagramPacket(reply, reply.size, pkt.socketAddress))
                     if (target?.address != pkt.address) Log.i(SensorRecorderService.TAG, "Streaming to ${pkt.address}:${pkt.port}")

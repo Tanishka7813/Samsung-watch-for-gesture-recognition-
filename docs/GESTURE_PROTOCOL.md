@@ -207,9 +207,9 @@ Only the **central instruction** changes with the workflow: **FORWARD** (red whi
 
 | Mode | What the participant does | Segment labels (`kind`) |
 |---|---|---|
-| Gesture reps (`REPS`) | Same flow as the repetition protocol: name, clip, 3-2-1, GO (2.5 s), RESET (2 s); REST holds 3 s, no RESET. Exactly 15 accepted reps per ticked gesture (see "Exactly 15" below) | gesture name (`ACTIVE`), `RESET`, repeated attempts `SUPERSEDED` |
-| Free activity (`FREE`) | Does an activity for 30-60 s at a time (sitting: typing, mouse, drinking, talking, scratching, check watch, phone; standing: talking, check watch, pointing, pockets; walking: walk, walk check watch, carry). About once a minute a red "DO <GESTURE> NOW" appears for 3 s | `FREE_<ACTIVITY>` (`FREE`), `PROMPTED_<GESTURE>` (`PROMPTED`) |
-| Dot following (`DOT`) | Moves the forearm so the cursor follows a dot on a 600 px canvas: 2 s hold at the centre, move in one of 8 directions at SLOW or FAST speed, 1.5 s hold at the end, return to the centre. A quarter of the trials ask for a gesture: during the end hold (which then lasts 3.5 s) or early in a SLOW move | `DOT_<DIRECTION>_<SPEED>` (`DOT`), `DOT_HOLD` (`DOT_HOLD`), `DOT_RETURN` (`DOT_RETURN`), `DOT_HOLD_<GESTURE>` (`DOT_HOLD`) / `DOT_MOVE_<DIRECTION>_<GESTURE>` (`DOT`) for prompted trials |
+| 1. Gesture reps (`REPS`) | Name, demonstration (once per gesture, before its first rep), 3-2-1, GO (2.5 s), RESET (2 s); REST holds 3 s, no RESET. Exactly 15 final reps per ticked gesture (see "Exactly 15" and "Redo" below) | gesture name (`ACTIVE`), `RESET`, earlier attempts `SUPERSEDED` |
+| 3. Free activity (`FREE`) | Every activity of the posture (sitting: typing, mouse, drinking, talking, scratching, check watch, phone; standing: talking, check watch, pointing, pockets; walking: walk, walk check watch, carry), in shuffled order, at each speed in order SLOW, NORMAL, FAST for exactly 10 s each, each after a 3 s speed banner (not recorded). After each activity, a 4 s block with a red "DO <GESTURE> NOW" | `FREE_<ACTIVITY>_<SPEED>` (`FREE`), e.g. `FREE_DRINKING_SLOW`; `PROMPTED_<GESTURE>` (`PROMPTED`) |
+| 2. Dot activity (`DOT`) | Moves the forearm so it follows a dot on a 600 px canvas. Per direction (8, shuffled): 2 s hold at the centre, then the dot moves out and back for exactly 10 s at each speed in order SLOW (80 px/s), NORMAL (150 px/s), FAST (250 px/s), each after a 3 s speed banner (not recorded). 4 directions add a gesture trial: a 3.5 s centre hold with a gesture asked, or one SLOW outward move with a gesture asked, then a return | `DOT_<DIRECTION>_<SPEED>` (`DOT`), `DOT_HOLD` (`DOT_HOLD`), `DOT_RETURN` (`DOT_RETURN`), `DOT_HOLD_<GESTURE>` (`DOT_HOLD`) / `DOT_MOVE_<DIRECTION>_<GESTURE>` (`DOT`) for gesture trials |
 
 An optional "Show my dot" ring shows the participant's own calibrated cursor on the canvas. It needs a calibration profile for that participant; without one it stays disabled. If the live dot fails during a session, it is turned off and the error is saved as `live_dot_error`; the raw recording continues.
 
@@ -223,15 +223,23 @@ Sessions are stored as `data/participants/<ID>_<Name>/Session_<N>/`, for example
 
 **Exactly 15 (REPS).** A rep is judged only after its watch data has arrived (the watch's Wi-Fi can deliver seconds late), by the same rule segmentation uses later: under 80 % of the expected samples, or a gap over 1 s, is FAIL. A FAIL rep is recorded again straight away. Redo also records the last rep again. The earlier attempt keeps its data with `kind` `SUPERSEDED`, and its block IDs are in `superseded_blocks` in the session metadata. Each gesture therefore ends with exactly 15 `ACTIVE` reps, and `usable_reps_per_gesture` counts only those. Training should use `kind == ACTIVE` for gesture reps. If 3 reps in a row lose their data, the session pauses and asks to check the watch.
 
+**Redo (sidebar, 2026-12-13).** The operator can click **Redo rep** any number of times. Clicked during a rep, that rep is repeated as soon as it ends; clicked after it, the last rep is repeated. Nothing else restarts. Every attempt keeps its own segment file (block number in the name, nothing overwritten). The session metadata lists all attempts under `attempts`, each with `gesture`, `rep`, `attempt` (1, 2, …) and `status`: `final`, `redone` (operator) or `no_data` (repeated automatically after lost watch data). Only `final` attempts are `ACTIVE`; the others are `SUPERSEDED`.
+
+**Default training file.** `combined_labelled.csv` holds only final attempts. Rows of redone attempts are moved to `review_redone_attempts.csv` next to it. Both are rebuilt from all sessions after each Studio session.
+
+**Speeds (10 s each).** At 100 Hz a 10 s block holds 1000 samples per sensor, plenty for 1 s training windows (about 90 per block). The limit is variety: a SLOW repetitive activity (drinking, scratching) fits only one or two movement cycles in 10 s, so each person contributes few cycles per speed. More participants, or more time per speed, would add variety. The 10 s is not changed without the person's say.
+
+**Watch refresh after a session.** When the operator clicks OK on the session summary, the laptop sends `GWG_SAVED <participant folder>/<session>` to the watch (UDP port 5006) and waits for `GWG_SAVED_OK`, retrying 5 times. The watch accepts it only from the laptop it streams to. Without stopping the sensors or the stream, it then closes its backup CSV of the recording, deletes it, starts a fresh one and resets its counters; the app stays open. If the watch does not answer (asleep, stopped, out of range), the laptop keeps the confirmation and sends it again after the next session, and the watch keeps its backup until then.
+
 **Postures.** SITTING, STANDING or WALKING, stored in the metadata. WALKING allows FREE only (the REPS and DOT buttons are greyed out). Before a walking session the gesture clips are shown once.
 
 **Standard session (about 30 minutes).** A checkbox runs the modes back to back as separate sessions.
 
 | Posture | Sessions |
 |---|---|
-| SITTING | REPS, FREE (5 min), DOT |
-| STANDING | REPS, FREE (5 min) |
-| WALKING | FREE (3 min) |
+| SITTING | REPS, DOT (about 5 min), FREE (about 4.5 min) |
+| STANDING | REPS, FREE (about 2.5 min) |
+| WALKING | FREE (about 2 min) |
 
 Single modes can still be picked. "End early" stops the queue.
 

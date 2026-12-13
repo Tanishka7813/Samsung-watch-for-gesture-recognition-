@@ -42,6 +42,7 @@ class SensorRecorderService : Service(), SensorEventListener {
 
     companion object {
         const val TAG = "GestureCapture"
+        const val HEADER = "sensor,timestamp_ns,wall_time_ns,x,y,z\n"
         val live = MutableStateFlow(LiveState())
     }
 
@@ -72,18 +73,16 @@ class SensorRecorderService : Service(), SensorEventListener {
             stopSelf(); return START_NOT_STICKY
         }
 
-        val stamp = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())
-        val file = File(getExternalFilesDir(null) ?: filesDir, "imu_$stamp.csv")
-        writer = file.bufferedWriter().apply { write("sensor,timestamp_ns,wall_time_ns,x,y,z\n") }
+        val file = newFile()
+        writer = file.bufferedWriter().apply { write(HEADER) }
         wallOffsetNs = System.currentTimeMillis() * 1_000_000L - SystemClock.elapsedRealtimeNanos()
 
         wakeLock = (getSystemService(POWER_SERVICE) as PowerManager)
             .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "$TAG:rec").apply { acquire(4 * 60 * 60 * 1000L) }
 
-        streamer = UdpStreamer(this).apply { start() }
-
         thread = HandlerThread("imu").apply { start() }
         val h = Handler(thread.looper)
+        streamer = UdpStreamer(this) { id, done -> h.post { refresh(id); done() } }.apply { start() }
         sm.registerListener(this, acc, SensorManager.SENSOR_DELAY_FASTEST, 0, h)
         sm.registerListener(this, gyro, SensorManager.SENSOR_DELAY_FASTEST, 0, h)
 
@@ -116,6 +115,25 @@ class SensorRecorderService : Service(), SensorEventListener {
     }
 
     override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) {}
+
+    private fun newFile(): File {
+        val stamp = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())
+        return File(getExternalFilesDir(null) ?: filesDir, "imu_$stamp.csv")
+    }
+
+    /** On the "imu" thread (no sample is written meanwhile): the laptop confirmed it saved the session, so this
+     *  recording's backup file is deleted and a fresh one started; counters reset. Sensors and streaming keep running. */
+    private fun refresh(id: String) {
+        val old = live.value.file?.let(::File)
+        writer?.close()
+        val file = newFile().let { if (it == old) File(it.parentFile, it.nameWithoutExtension + "_b.csv") else it }
+        writer = file.bufferedWriter().apply { write(HEADER) }
+        old?.delete()
+        accN = 0; gyroN = 0; lastAccUiNs = 0; lastGyroUiNs = 0
+        accRate.reset(); gyroRate.reset()
+        live.value = live.value.copy(file = file.absolutePath, acc = Reading(), gyro = Reading())
+        Log.i(TAG, "Session $id saved on the laptop: deleted ${old?.name}, recording to ${file.name}")
+    }
 
     override fun onDestroy() {
         if (::sm.isInitialized) sm.unregisterListener(this)

@@ -1,11 +1,11 @@
 {
-  "minutes": 5,
-  "activity_s": [
-    30,
-    60
+  "speeds": [
+    "SLOW",
+    "NORMAL",
+    "FAST"
   ],
-  "prompt_every_s": 60,
-  "edge_s": 10,
+  "speed_s": 10,
+  "banner_s": 3,
   "prompt_pre_s": 0.5,
   "prompt_post_s": 3.5,
   "activities": {

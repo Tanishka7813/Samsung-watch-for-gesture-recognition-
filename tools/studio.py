@@ -61,6 +61,42 @@ def new_named_session_dir(root, folder, num=None):
     return path
 
 
+def confirm_saved(watch_ip, session, port=CTRL_PORT, tries=5, wait_s=0.6):
+    """Tell the watch the laptop saved `session` so it can clear its backup of it. True once the watch confirms
+    (it answers GWG_SAVED_OK <session>); a repeated message is harmless on the watch."""
+    msg = f"GWG_SAVED {session}".encode()
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
+        sock.settimeout(wait_s)
+        for _ in range(tries):
+            try:
+                sock.sendto(msg, (watch_ip, port))
+                while True:
+                    data, _ = sock.recvfrom(256)
+                    if data.decode(errors="replace").split() == ["GWG_SAVED_OK", session]:
+                        return True
+            except (socket.timeout, ConnectionResetError, OSError):
+                continue
+    return False
+
+
+def split_review(root):
+    """The default training file keeps the final attempt of each repetition: rows of SUPERSEDED (redone) attempts move
+    from combined_labelled.csv to review_redone_attempts.csv. Both are rebuilt from all sessions every time."""
+    src = os.path.join(root, "combined_labelled.csv")
+    if not os.path.exists(src):
+        return
+    tmp_c, tmp_r = src + ".tmp", os.path.join(root, ".review.tmp")
+    with open(src, newline="") as f, open(tmp_c, "w", newline="") as fc, open(tmp_r, "w", newline="") as fr:
+        rd = csv.DictReader(f)
+        wc, wr = csv.DictWriter(fc, rd.fieldnames), csv.DictWriter(fr, rd.fieldnames)
+        wc.writeheader()
+        wr.writeheader()
+        for row in rd:
+            (wr if row.get("kind") == "SUPERSEDED" else wc).writerow(row)
+    os.replace(tmp_c, src)
+    os.replace(tmp_r, os.path.join(root, "review_redone_attempts.csv"))
+
+
 class StudioSession(BlockSession):
     def __init__(self, root, pid, meta, mode, posture, plan, proto, watch_ip=None, port=DATA_PORT, ctrl_port=CTRL_PORT,
                  live=None, gestures_ticked=None, name=None, session_number=None, description=""):
@@ -70,6 +106,7 @@ class StudioSession(BlockSession):
         self.demo_clips = []  # the GUI appends the demo clips it showed
         # set before super().__init__: its receiver thread calls _on_sample at once
         self.superseded = set()  # block_ids of attempts that were repeated (auto-retry or Redo); kind SUPERSEDED on close
+        self.redo_reason, self.attempt_of = {}, {}  # block_id -> "redone" | "no_data"; block_id -> attempt number
         self._seen, self.newest_t = {}, 0  # watch timestamps per ACTIVE block still to be judged; newest received
         self.mode, self.posture = mode, posture
         try:
@@ -133,7 +170,16 @@ class StudioSession(BlockSession):
         if b["kind"] == "ACTIVE":
             with self.rx.lock:
                 self._seen[b["block_id"]] = {"acc": set(), "gyro": set()}
+            self.attempt_of[b["block_id"]] = 1 + sum(1 for x in self.blocks if x["kind"] == "ACTIVE"
+                                                     and (x["gesture"], x["rep"]) == (b["gesture"], b["rep"]))
         return b
+
+    def attempts(self):
+        """Every attempt of every repetition: final (used for training) or redone / no_data (kept for review)."""
+        return [{"block_id": b["block_id"], "gesture": b["gesture"], "rep": b["rep"],
+                 "attempt": self.attempt_of.get(b["block_id"], 1),
+                 "status": self.redo_reason.get(b["block_id"], "final")}
+                for b in self.blocks if b["kind"] == "ACTIVE"]
 
     def judge(self, b, force=False):
         """Quality of an ACTIVE block by the rule segment_session will apply (watch-time window, unique samples,
@@ -149,16 +195,18 @@ class StudioSession(BlockSession):
         return block_session._quality(len(ts["acc"]), len(ts["gyro"]), (e_w - s_w) / 1e9 * block_session.RATE_HZ,
                                       gap, 0, 0, True)[0]
 
-    def requeue(self, b):
+    def requeue(self, b, reason="redone"):
         """Record b's repetition again, next: its ACTIVE item (and its RESET) are inserted after the blocks so far.
         b is marked superseded, so each planned repetition keeps exactly one accepted attempt."""
         i = b["block_id"] - 1  # plan and blocks line up: block n is plan[n-1]
-        again = [dict(self.plan[i])] + ([dict(self.plan[i + 1])] if i + 1 < len(self.plan)
-                                        and self.plan[i + 1]["kind"] == "RESET" and self.plan[i + 1]["rep"] == b["rep"]
-                                        and self.plan[i + 1]["gesture"] == b["gesture"] else [])
+        nxt = self.plan[i + 1] if i + 1 < len(self.plan) else None
+        has_reset = nxt and nxt["kind"] == "RESET" and nxt["rep"] == b["rep"] and nxt["gesture"] == b["gesture"]
+        again = [{k: v for k, v in self.plan[i].items() if k != "demo"}]  # the demo is shown once per gesture
+        again += [dict(nxt)] if has_reset else []
         n = len(self.blocks) + (1 if self.cur and self.cur is not b else 0)  # after a RESET that is still running
         self.plan[n:n] = again
         self.superseded.add(b["block_id"])
+        self.redo_reason[b["block_id"]] = reason
         with self.rx.lock:
             self._seen.pop(b["block_id"], None)
 
@@ -184,6 +232,7 @@ class StudioSession(BlockSession):
                                              "live_dot_shown": self._shown,
                                              "live_dot_error": self.live_dot_error,
                                              "superseded_blocks": sorted(self.superseded),
+                                             "attempts": self.attempts(),
                                              "demo_clips": self.demo_clips, "plan": self.plan, **(extra or {})})
         if self.superseded:  # repeated attempts keep their data but leave the gesture's count: kind SUPERSEDED
             path = os.path.join(self.dir, "metadata", "blocks.csv")
@@ -200,6 +249,7 @@ class StudioSession(BlockSession):
                 os.remove(os.path.join(self.dir, "segments", fn))
             report = block_session.segment_session(self.dir)
             block_session.rebuild_combined(self.root)
+        split_review(self.root)
         return report
 
 

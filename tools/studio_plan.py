@@ -1,14 +1,16 @@
 """Collection Studio plan builders: pure functions that turn a protocol into BlockSession plan items.
 
 Every item has label, kind, gesture, rep, duration_s. Prompted items add prompt_at_s (seconds from item start);
-dot items add from_xy, to_xy, speed_px_s (px from the canvas centre, y < 0 is up = forearm FORWARD).
+dot items add from_xy, to_xy, speed_px_s (px from the canvas centre, y < 0 is up = forearm FORWARD); an
+oscillating dot item moves from_xy -> to_xy -> from_xy ... for its whole duration. An item with "banner" gets a
+speed instruction on screen before it starts (not recorded).
 """
 import itertools, math, os, re, sys, json
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from block_session import load_protocol, plan_blocks  # noqa: E402
 
-MODES = ("REPS", "FREE", "DOT")
+MODES = ("REPS", "DOT", "FREE")  # the order of the screen and of a standard session
 POSTURES = ("SITTING", "STANDING", "WALKING")
 LABEL = re.compile(r"[A-Z0-9_]+")
 DIRECTIONS = {"FORWARD", "BACKWARD", "RIGHT", "LEFT", "FORWARD_RIGHT", "FORWARD_LEFT", "BACKWARD_RIGHT", "BACKWARD_LEFT"}
@@ -19,9 +21,9 @@ def allowed(mode, posture):
 
 
 def standard_session(posture):
-    return {"SITTING": [("REPS", {}), ("FREE", {}), ("DOT", {})],
+    return {"SITTING": [("REPS", {}), ("DOT", {}), ("FREE", {})],
             "STANDING": [("REPS", {}), ("FREE", {})],
-            "WALKING": [("FREE", {"minutes": 3})]}[posture]
+            "WALKING": [("FREE", {})]}[posture]
 
 
 def _labels(path, labels):
@@ -41,15 +43,16 @@ def load_studio(path):
         q.setdefault("spares", [])
         return q
     if "activities" in p:
-        for k in ("minutes", "activity_s", "prompt_every_s", "edge_s", "prompt_pre_s", "prompt_post_s"):
+        for k in ("speeds", "speed_s", "banner_s", "prompt_pre_s", "prompt_post_s"):
             assert k in p, f"{path}: missing '{k}'"
         assert set(p["activities"]) <= set(POSTURES) and p["activities"], f"{path}: bad postures"
-        assert 0 < p["activity_s"][0] <= p["activity_s"][1] and p["minutes"] > 0, f"{path}: bad values"
+        assert p["speeds"] and p["speed_s"] > 0 and p["banner_s"] >= 0, f"{path}: bad values"
+        _labels(path, p["speeds"])
         for acts in p["activities"].values():
             assert acts, f"{path}: empty activity list"
             _labels(path, acts)
         return p
-    for k in ("directions", "speeds", "return_px_s", "travel_frac", "hold_start_s", "hold_end_s"):
+    for k in ("directions", "speeds", "speed_s", "banner_s", "return_px_s", "travel_frac", "hold_start_s", "hold_end_s"):
         assert k in p, f"{path}: missing '{k}'"
     assert set(p["directions"]) <= DIRECTIONS and p["directions"], f"{path}: unknown direction"
     _labels(path, p["speeds"])
@@ -73,54 +76,23 @@ def _item(label, kind, gesture, dur, **kw):
 
 
 def free_plan(proto, posture, gestures, minutes, rng):
+    """Every activity at each speed in order (SLOW, NORMAL, FAST), speed_s each: FREE_<ACTIVITY>_<SPEED>; then one
+    prompted gesture block (PROMPTED_<GESTURE>) before the next activity. `minutes` is no longer used: the length is
+    activities x speeds x speed_s (kept in the signature for callers)."""
     assert gestures, "free_plan needs at least one ticked gesture"
-    total = minutes * 60.0
-    lo, hi = proto["activity_s"]
     acts = list(proto["activities"][posture])
-    order, spans, t = [], [], 0.0  # spans: (activity, start, length)
-    while total - t > 1e-9:
-        if not order:
-            order = acts[:]
-            rng.shuffle(order)
-            if spans and len(acts) > 1 and order[0] == spans[-1][0]:
-                order.append(order.pop(0))  # no same activity twice in a row (spans would merge)
-        L = min(rng.uniform(lo, hi), total - t)
-        if total - t - L < lo - 1e-9:  # remainder too short to be an activity: absorb it (this span may exceed hi)
-            L = total - t
-        spans.append((order.pop(0), t, L))
-        t += L
-    edge, pre, post = proto["edge_s"], proto["prompt_pre_s"], proto["prompt_post_s"]
-    block = pre + post
-    prompts, due = {}, proto["prompt_every_s"] / 2  # span index -> prompt time within span
-    for k, (_, s, L) in enumerate(spans):
-        first, last = edge + pre, L - edge - post  # prompt time range keeping the block clear of both edges
-        if last < first:
-            continue
-        target = due + rng.uniform(-10, 10)
-        if s + last >= target:  # the prompt that is due fits in this span
-            p = min(max(target - s, first), last)
-            prompts[k] = p
-            due = s + p + proto["prompt_every_s"]
-    if not prompts:
-        k = max(range(len(spans)), key=lambda i: spans[i][2])
-        L = spans[k][2]
-        assert L >= 2 * edge + block, "session too short for a prompt"
-        prompts[k] = L / 2
+    rng.shuffle(acts)
     pool = gestures[:]
     rng.shuffle(pool)
     nxt = itertools.cycle(pool)
+    pre, post = proto["prompt_pre_s"], proto["prompt_post_s"]
     plan = []
-    for k, (a, s, L) in enumerate(spans):
-        lab = "FREE_" + a
-        if k not in prompts:
-            plan.append(_item(lab, "FREE", lab, L))
-            continue
-        g, p = next(nxt), prompts[k]
-        for item in (_item(lab, "FREE", lab, p - pre),
-                     _item("PROMPTED_" + g, "PROMPTED", g, block, prompt_at_s=pre),
-                     _item(lab, "FREE", lab, L - p - post)):
-            if item["duration_s"] > 1e-9:
-                plan.append(item)
+    for a in acts:
+        for sp in proto["speeds"]:
+            lab = f"FREE_{a}_{sp}"
+            plan.append(_item(lab, "FREE", lab, proto["speed_s"], activity=a, speed=sp, banner=sp))
+        g = next(nxt)  # its own block: the 10 s speed blocks stay whole and unmixed
+        plan.append(_item("PROMPTED_" + g, "PROMPTED", g, pre + post, prompt_at_s=pre, activity=a))
     return plan
 
 
@@ -132,36 +104,39 @@ def _unit(direction):
 
 
 def dot_plan(proto, gestures, rng, canvas_px=600):
+    """Per direction: a centre hold, then speed_s of the dot moving out and back at each speed in order
+    (DOT_<DIR>_SLOW, _NORMAL, _FAST). A share of the directions add a gesture trial: a hold-type (DOT_HOLD_<G> at the
+    centre) or a move-type one (one SLOW outward move with the gesture asked early, DOT_MOVE_<DIR>_<G>, then a return)."""
     dist = proto["travel_frac"] * canvas_px
-    trials = [(d, s) for _ in range(proto["repeats"]) for d in proto["directions"] for s in proto["speeds"]]
-    rng.shuffle(trials)
-    n_g = round(len(trials) * proto["gesture_share"]) if gestures else 0
-    slowest = min(proto["speeds"].values())
-    slow = [n for n, (_, s) in enumerate(trials) if proto["speeds"][s] == slowest]
-    moves = rng.sample(slow, min(n_g // 2, len(slow)))  # move-type only on slow moves: a FAST move ends before the gesture
-    holds = rng.sample([n for n in range(len(trials)) if n not in moves], n_g - len(moves))
+    dirs = [d for _ in range(proto["repeats"]) for d in proto["directions"]]
+    rng.shuffle(dirs)
+    n_g = round(len(dirs) * len(proto["speeds"]) * proto["gesture_share"] / 1.5) if gestures else 0  # 4 of 8 directions
+    picked = rng.sample(range(len(dirs)), min(n_g, len(dirs)))
+    moves, holds = set(picked[:len(picked) // 2]), set(picked[len(picked) // 2:])
     pool = gestures[:]
     rng.shuffle(pool)
     nxt = itertools.cycle(pool)
     O = (0.0, 0.0)
+    slowest = min(proto["speeds"].values())
     plan = []
-    for n, (d, s) in enumerate(trials):
+    for n, d in enumerate(dirs):
         ux, uy = _unit(d)
         end = (ux * dist, uy * dist)
-        speed = proto["speeds"][s]
-        dur = dist / speed
-        h0 = _item("DOT_HOLD", "DOT_HOLD", "DOT_HOLD", proto["hold_start_s"], from_xy=O, to_xy=O, speed_px_s=0)
-        mv = _item(f"DOT_{d}_{s}", "DOT", f"DOT_{d}_{s}", dur, from_xy=O, to_xy=end, speed_px_s=speed)
-        h1 = _item("DOT_HOLD", "DOT_HOLD", "DOT_HOLD", proto["hold_end_s"], from_xy=end, to_xy=end, speed_px_s=0)
-        ret = _item("DOT_RETURN", "DOT_RETURN", "DOT_RETURN", dist / proto["return_px_s"], from_xy=end, to_xy=O,
-                    speed_px_s=proto["return_px_s"])
-        if n in holds:  # hold-type: gesture asked during the end hold, which gets 2 s more so the gesture fits
+        plan.append(_item("DOT_HOLD", "DOT_HOLD", "DOT_HOLD", proto["hold_start_s"], from_xy=O, to_xy=O, speed_px_s=0))
+        for sp, v in proto["speeds"].items():
+            lab = f"DOT_{d}_{sp}"
+            plan.append(_item(lab, "DOT", lab, proto["speed_s"], from_xy=O, to_xy=end, speed_px_s=v, oscillate=True,
+                              speed=sp, banner=sp))
+        if n in holds:  # gesture asked while the hand is still
             g = next(nxt)
-            h1.update(label="DOT_HOLD_" + g, gesture=g, prompt_at_s=0.2, duration_s=proto["hold_end_s"] + 2.0)
-        elif n in moves:  # move-type: gesture asked early in the move
-            g = next(nxt)
-            mv.update(label=f"DOT_MOVE_{d}_{g}", gesture=g, prompt_at_s=min(0.3, dur / 4))
-        plan += [h0, mv, h1, ret]
+            plan.append(_item("DOT_HOLD_" + g, "DOT_HOLD", g, proto["hold_end_s"] + 2.0, from_xy=O, to_xy=O,
+                              speed_px_s=0, prompt_at_s=0.2))
+        elif n in moves:  # gesture asked early in a slow move
+            g, dur = next(nxt), dist / slowest
+            plan += [_item(f"DOT_MOVE_{d}_{g}", "DOT", g, dur, from_xy=O, to_xy=end, speed_px_s=slowest,
+                           prompt_at_s=min(0.3, dur / 4)),
+                     _item("DOT_RETURN", "DOT_RETURN", "DOT_RETURN", dist / proto["return_px_s"], from_xy=end, to_xy=O,
+                           speed_px_s=proto["return_px_s"])]
     return plan
 
 
@@ -170,5 +145,13 @@ def target_state(item, t):
     (x0, y0), (x1, y1), dur = item["from_xy"], item["to_xy"], item["duration_s"]
     if item["speed_px_s"] == 0 or dur <= 0:
         return (x0, y0, 0, 0)
+    if item.get("oscillate"):  # out and back at constant speed, starting at from_xy
+        dist = math.hypot(x1 - x0, y1 - y0)
+        ux, uy = (x1 - x0) / dist, (y1 - y0) / dist
+        p = (min(max(t, 0.0), dur) * item["speed_px_s"]) % (2 * dist)
+        out = p <= dist
+        r = p if out else 2 * dist - p
+        v = item["speed_px_s"] * (1 if out else -1)
+        return (x0 + ux * r, y0 + uy * r, ux * v, uy * v)
     f = min(max(t / dur, 0.0), 1.0)
     return (x0 + (x1 - x0) * f, y0 + (y1 - y0) * f, (x1 - x0) / dur, (y1 - y0) / dur)
