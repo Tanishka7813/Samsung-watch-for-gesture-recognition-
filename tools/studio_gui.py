@@ -18,7 +18,7 @@ from studio_plan import (MODES, POSTURES, allowed, standard_session, load_studio
 PROTOS = {"REPS": "studio_gestures.json", "FREE": "studio_free.json", "DOT": "studio_dot.json"}
 MODE_NAMES = {"REPS": "Gesture reps", "FREE": "Free activity", "DOT": "Dot following"}
 CANVAS = 600
-INSTRUCTION_S = 5.0  # seconds to read a gesture's written instruction before its first rep
+INSTRUCTION_S = 5.0  # seconds each gesture's instruction shows before a walking Free session
 PROMPT_S = 3.0  # the FREE prompt stays on screen this long
 MIN_S = 0.3     # --scale keeps every block at least this long so the watch still delivers samples
 DOT_R, LIVE_R = 14, 10
@@ -199,24 +199,8 @@ class App:
                 continue
             self.v[k] = tk.StringVar()
             self.lbl[k] = tk.Label(col, textvariable=self.v[k], font=("Segoe UI", size, "bold" if bold else "normal"),
-                                   bg=BG, fg="#222", wraplength=720, justify="left" if k == "instr" else "center")
+                                   bg=BG, fg="#222", wraplength=720)
             self.lbl[k].pack(pady=2)
-        # before a session: every gesture with its intended (future) action and how to do it
-        self.f_guide = tk.Frame(col, bg=BG)
-        self.guide = tk.Text(self.f_guide, wrap="word", font=("Segoe UI", 11), bg=BG, relief="flat", height=30, width=100)
-        sb = ttk.Scrollbar(self.f_guide, command=self.guide.yview)
-        self.guide.config(yscrollcommand=sb.set)
-        sb.pack(side="right", fill="y")
-        self.guide.pack(side="left", fill="both", expand=True)
-        self.guide.tag_config("h", font=("Segoe UI", 13, "bold"))
-        self.guide.tag_config("a", font=("Segoe UI", 11, "italic"), foreground="#1565c0")
-        self.guide.insert("end", "GESTURES, INTENDED COMPUTER ACTIONS AND HOW TO DO THEM\n", "h")
-        self.guide.insert("end", "The actions are for later reference only: nothing is done on this laptop now.\n\n", "a")
-        for g in self.gp["gestures"] + self.gp["spares"]:
-            self.guide.insert("end", self.disp(g) + "\n", "h")
-            self.guide.insert("end", "Intended action: " + self.gp["actions"][g] + "\n", "a")
-            self.guide.insert("end", self.gp["instructions"][g] + "\n\n")
-        self.guide.config(state="disabled")
         self.f_dot = tk.Frame(M, bg=BG)
         self.cv = tk.Canvas(self.f_dot, width=CANVAS, height=CANVAS, bg="white", highlightthickness=1,
                             highlightbackground="#bbb")
@@ -312,10 +296,6 @@ class App:
         if self.phase == "setup":
             self.text(title=MODE_NAMES[mode], rep="", stat="Tap Start on the watch, then Start here.", big="",
                       instr="", last="")
-            if mode == "REPS":
-                self.f_guide.pack(fill="both", expand=True, padx=20)
-            else:
-                self.f_guide.pack_forget()
             self.cv.itemconfig(self.t_dot, text="Tap Start on the watch, then Start here.")
 
     # --- small helpers -------------------------------------------------------------------------------------
@@ -418,7 +398,6 @@ class App:
         self.live_xy, self.live_t, self.t_start = [0.0, 0.0], time.monotonic(), time.monotonic()
         self.b_pause.config(text="Pause")
         self.show_mode(mode)
-        self.f_guide.pack_forget()
         self.text(title=MODE_NAMES[mode], rep="", stat="", big="", instr="", last="")
         print("STUDIO", mode, self.s.dir, flush=True)
         if mode == "FREE" and j["posture"] == "WALKING":
@@ -645,24 +624,20 @@ class App:
 
     # --- REPS: name -> written instruction (first rep) -> 3-2-1 -> GO -> RESET ---------------------
     def how_to(self, g):
-        """Shown before a gesture's first rep and kept on screen during its reps."""
-        act = self.gp["actions"].get(g)
-        steps = self.gp["instructions"].get(g, f"Perform {self.disp(g)}.")
-        return (f"Intended action (later, not active now): {act}\n\n" if act else "") + steps
+        """The current gesture's short instruction: below the 3-2-1, and kept on screen during its reps."""
+        return self.gp["instructions"].get(g, f"Perform {self.disp(g)}.")
 
     def header(self, g, r, mark=""):
         self.text(title=f"CURRENT GESTURE: {self.disp(g)}", rep=f"rep {r}/{self.s.proto['reps']}{mark}")
 
     def r_intro(self, s, it):
-        """Before a gesture's first rep: its written instruction, INSTRUCTION_S to read, then 3-2-1. Later REST reps
-        (and a rep after a pause or redo) only get a short GET READY; the instruction stays on screen during reps."""
+        """Gesture name, then 3-2-1 with the gesture's short instruction directly below it, then GO; the instruction
+        stays on screen during the gesture's reps."""
         g = it["gesture"]
         self.it = it
         self.header(g, it["rep"])
-        first = bool(it.get("intro"))
-        self.intro_s = INSTRUCTION_S if first else 0.5
-        self.text(stat=("HOW TO DO IT" if first else "GET READY", "#1565c0"), big=(self.disp(g) if first else "", "#1565c0"),
-                  instr=self.how_to(g))
+        self.intro_s = 0.5
+        self.text(stat=("GET READY", "#1565c0"), big=("", "#1565c0"), instr=self.how_to(g))
         s.mark("start", "transition", len(s.blocks) + 1, g)
         self.set_phase("intro")
 

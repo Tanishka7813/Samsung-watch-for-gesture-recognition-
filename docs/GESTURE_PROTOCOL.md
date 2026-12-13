@@ -217,7 +217,7 @@ Only the **central instruction** changes with the workflow: **FORWARD** (red whi
 | `CLOCKWISE_ROTATION` | Zoom in | no |
 | `ANTICLOCKWISE_ROTATION` | Zoom out | no |
 
-All 22 labels are collected the same way (15 reps, 2.5 s GO, 2 s RESET; REST 3 s without RESET). Each has numbered step-by-step instructions in `instructions` of `protocols/studio_gestures.json`. Before a session the Studio shows all of them as a guide, with each gesture's intended action. Before a gesture's first rep it shows that gesture's action and steps, which stay on screen during its reps. The actions are a reference for later work: the Studio performs none of them.
+All 22 labels are collected the same way (15 reps, 2.5 s GO, 2 s RESET; REST 3 s without RESET). Each has one short instruction in `instructions` of `protocols/studio_gestures.json`. The screen shows only the current gesture: its name, the 3-2-1 countdown, and its short instruction directly below the countdown, which stays on screen during that gesture's reps. The intended actions are stored in `actions` as a reference for later work; the Studio neither shows nor performs them.
 
 **Added 2026-12-13:** the forearm movements `FORWARD`, `BACKWARD`, `FORWARD_RIGHT`, `FORWARD_LEFT`, `BACKWARD_RIGHT` and `BACKWARD_LEFT`, under the label names of the earlier repetition protocol so they join those recordings. Also `FIST_CLENCH_HOLD` (close the fist and keep it closed while moving the forearm, for drag research), `RELEASE_FIST` (the fist is closed before GO and opened at GO), `TRIPLE_PINCH`, `LONG_PINCH` (hold about 1.5 s), `CLOCKWISE_ROTATION` and `ANTICLOCKWISE_ROTATION` (a quarter turn of the hand, seen along the forearm toward the fingers, then back). `FIST_CLENCH` keeps its quick clench-and-open.
 
@@ -227,7 +227,7 @@ All 22 labels are collected the same way (15 reps, 2.5 s GO, 2 s RESET; REST 3 s
 
 | Mode | What the participant does | Segment labels (`kind`) |
 |---|---|---|
-| 1. Gesture reps (`REPS`) | Name, written instruction (once per gesture, before its first rep, 5 s to read; it stays on screen during the reps), 3-2-1, GO (2.5 s), RESET (2 s); REST holds 3 s, no RESET. Exactly 15 final reps per ticked gesture (see "Exactly 15" and "Redo" below) | gesture name (`ACTIVE`), `RESET`, earlier attempts `SUPERSEDED` |
+| 1. Gesture reps (`REPS`) | Gesture name, 3-2-1 with the gesture's short instruction directly below (it stays on screen during the gesture's reps), GO (2.5 s), RESET (2 s); REST holds 3 s, no RESET. Exactly 15 final reps per ticked gesture (see "Exactly 15" and "Redo" below) | gesture name (`ACTIVE`), `RESET`, earlier attempts `SUPERSEDED` |
 | 3. Free activity (`FREE`) | Every activity of the posture (sitting: typing, mouse, drinking, talking, scratching, check watch, phone; standing: talking, check watch, pointing, pockets; walking: walk, walk check watch, carry), in shuffled order, at each speed in order SLOW, NORMAL, FAST for exactly 10 s each, each after a 3 s speed banner (not recorded). After each activity, a 4 s block with a red "DO <GESTURE> NOW" | `FREE_<ACTIVITY>_<SPEED>` (`FREE`), e.g. `FREE_DRINKING_SLOW`; `PROMPTED_<GESTURE>` (`PROMPTED`) |
 | 2. Dot activity (`DOT`) | Moves the forearm so it follows a dot on a 600 px canvas. Per direction (8, shuffled): 2 s hold at the centre, then the dot moves out and back for exactly 10 s at each speed in order SLOW (80 px/s), NORMAL (150 px/s), FAST (250 px/s), each after a 3 s speed banner (not recorded). 4 directions add a gesture trial: a 3.5 s centre hold with a gesture asked, or one SLOW outward move with a gesture asked, then a return | `DOT_<DIRECTION>_<SPEED>` (`DOT`), `DOT_HOLD` (`DOT_HOLD`), `DOT_RETURN` (`DOT_RETURN`), `DOT_HOLD_<GESTURE>` (`DOT_HOLD`) / `DOT_MOVE_<DIRECTION>_<GESTURE>` (`DOT`) for gesture trials |
 
@@ -263,7 +263,7 @@ Sessions are stored as `data/participants/<ID>_<Name>/Session_<N>/`, for example
 
 Single modes can still be picked. "End early" stops the queue.
 
-**No demonstrations (2026-12-13).** The Studio shows no video, GIF or animation. Each gesture's written instruction (`instructions` in `protocols/studio_gestures.json`) is shown before its first rep, with the gesture name, and stays on screen during the reps. The older collection tools (`collect.py`, `block_session.py`) still use `hand_demo.py`.
+**No demonstrations (2026-12-13).** The Studio shows no video, GIF or animation, only the current gesture's short written instruction below the countdown. The older collection tools (`collect.py`, `block_session.py`) still use `hand_demo.py`.
 
 **Output.** The session layout is the same as for block sessions (`segments/`, `raw/`, manifest, `quality_report.json`, `session_metadata.json`), plus:
 - `raw/target.csv` (DOT only, about 60 rows per second): `laptop_ns,x,y,vx,vy,phase`, the dot's position and velocity in px, relative to the canvas centre (y < 0 is up, which is forearm FORWARD).
