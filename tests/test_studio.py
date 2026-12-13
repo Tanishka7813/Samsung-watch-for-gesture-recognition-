@@ -514,6 +514,39 @@ class StudioGuiTests(unittest.TestCase):
         self.assertFalse({int(r["block_id"]) for r in train if r["kind"] in ("ACTIVE", "SUPERSEDED")} & redone)
         self.assertEqual({int(r["block_id"]) for r in review}, redone)
 
+    def test_free_waits_and_redoes_a_block_when_watch_data_stops(self):
+        """FREE / DOT: data stops mid-block (Stop pressed, Wi-Fi lost): the screen waits, that block is recorded again
+        once data is back, and no block without data counts."""
+        import csv, time
+        relay = LateRelay(0.0)
+        self.addCleanup(relay.close)
+        app = self._app("--port", "0", "--ctrl-port", str(relay.port), "--scale", "0.2")
+        app.v_pid.set("P1")
+        app.v_name.set("T")
+        app.v_sess.set("1")
+        app.v_mode.set("FREE")
+        app.start()
+        s = app.s
+        self._pump(app, lambda a: a.phase == "block" and a.it["kind"] == "FREE" and len(a.s.blocks) == 1, "block 2")
+        cut = app.blk["block_id"]
+        relay.drop = True  # the watch goes silent for 5 s
+        t0 = time.time()
+        while time.time() - t0 < 5:
+            self.win.update()
+            time.sleep(0.005)
+        self.assertEqual((app.phase, app.blk), ("wait", None))  # waiting, not recording empty blocks
+        self.assertIn("WAITING FOR WATCH", app.v["stat"].get())
+        relay.drop = False
+        self._pump(app, lambda a: len(a.s.blocks) >= cut + 2, "the redo of the cut block")
+        meta, blocks, _ = self._end_early_twice(app, s)
+        cut_label = next(b["label"] for b in blocks if int(b["block_id"]) == cut)
+        self.assertIn(cut, meta["superseded_blocks"])
+        kept_after = [b["label"] for b in blocks if int(b["block_id"]) > cut and int(b["block_id"]) not in meta["superseded_blocks"]]
+        self.assertEqual(kept_after[0], cut_label)  # the cut block is the next one recorded for keeps
+        q = json.load(open(os.path.join(s.dir, "metadata", "quality_report.json")))
+        counted = [b for b in q["blocks"] if b["block_id"] not in meta["superseded_blocks"] and b["block_id"] != len(blocks)]
+        self.assertTrue(all(b["n_acc"] > 0 for b in counted), counted)
+
     def test_redo_first_rest_rep_requeues_it(self):
         """REST-only session: Redo on block 1 really re-queues REST rep 1 (block_session alone can't for block 1)."""
         from unittest import mock

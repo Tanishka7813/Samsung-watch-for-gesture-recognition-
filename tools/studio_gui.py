@@ -11,7 +11,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import hand_demo  # noqa: E402
 from block_session import REPO  # noqa: E402
 from receiver import now_ns  # noqa: E402
-from studio import JUDGE_WAIT_S, confirm_saved, StudioSession, PID_RE, participant_folder, name_conflict, session_exists  # noqa: E402
+from studio import JUDGE_WAIT_S, STALL_S, confirm_saved, StudioSession, PID_RE, participant_folder, name_conflict, session_exists  # noqa: E402
 from studio_live import LiveDot, calibration  # noqa: E402
 from studio_plan import (MODES, POSTURES, allowed, standard_session, load_studio, reps_plan, free_plan,  # noqa: E402
                          dot_plan, target_state)
@@ -415,7 +415,7 @@ class App:
             return self.error("Network", f"Could not open the UDP port: {e}\nIs receiver.py or another collector running?")
         self.mode, self.blk, self.it, self.paused, self.frames = mode, None, None, False, None
         self.last_g = self.announced = self.redone = self.act = None
-        self.pending, self.fails, self.redo_now = None, 0, None
+        self.pending, self.fails, self.redo_now, self.last_end = None, 0, None, None
         self.retries, self.force_intro, self.prompted, self.span_end, self.prompt_until = 0, False, False, 0.0, 0.0
         self.live_xy, self.live_t, self.t_start = [0.0, 0.0], time.monotonic(), time.monotonic()
         self.b_pause.config(text="Pause")
@@ -792,8 +792,27 @@ class App:
         else:
             self.start_item(s, it)
 
+    def stall(self, s):
+        """FREE / DOT: the watch's data stopped (Stop pressed, Wi-Fi lost). The running block, and one that ended
+        within STALL_S (its end is missing), are marked superseded and recorded again once data is back; meanwhile the
+        screen waits. Empty blocks were recorded back to back before."""
+        redo = []
+        if self.blk:
+            s.end_block(self.blk, completed=False)
+            redo.append(self.blk)
+            self.blk = None
+        if self.last_end and time.monotonic() - self.last_end[1] < STALL_S and self.last_end[0] not in redo:
+            redo.append(self.last_end[0])
+        for b in sorted(redo, key=lambda b: -b["block_id"]):  # newest first: each goes in front of the one after it
+            s.requeue(b, "no_data")
+        self.last_end = None
+        self.prompt.place_forget()
+        self.prompt.config(bg="#c62828")
+        self.set_phase("wait")
+
     def advance(self, s):
         s.end_block(self.blk)
+        self.last_end = (self.blk, time.monotonic())
         self.blk = None
         nxt = s.next_item()
         if nxt and not (self.paused and self.pause_point(nxt)):
@@ -814,7 +833,9 @@ class App:
             self.cv.coords(self.o_target, *(CANVAS / 2 + v for v in (-DOT_R, -DOT_R, DOT_R, DOT_R)))
         self.set_phase("banner")
 
-    def banner_step(self, s, el):
+    def banner_step(self, s, el, ok=True):
+        if not ok:
+            return self.stall(s)
         if el >= s.proto["banner_s"]:
             self.prompt.place_forget()
             self.prompt.config(bg="#c62828")
@@ -851,7 +872,9 @@ class App:
 
     def step_free(self, s, ok, el):
         if self.phase == "banner":
-            return self.banner_step(s, el)
+            return self.banner_step(s, el, ok)
+        if self.phase == "block" and not ok:
+            return self.stall(s)
         if self.phase == "clips":
             if self.play(el):
                 self.next_clip()
@@ -877,7 +900,9 @@ class App:
 
     def step_dot(self, s, ok, el):
         if self.phase == "banner":
-            return self.banner_step(s, el)
+            return self.banner_step(s, el, ok)
+        if self.phase == "block" and not ok:
+            return self.stall(s)
         if self.phase == "wait":
             return self.wait_or_begin(s, ok)
         b, it, t = self.blk, self.it, now_ns()
