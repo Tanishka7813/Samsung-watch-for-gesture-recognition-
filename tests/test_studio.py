@@ -29,7 +29,7 @@ class StudioPlanTests(unittest.TestCase):
         self.assertEqual(len(rest), 15)
         self.assertTrue(all(i["duration_s"] == 3.0 for i in rest))
         self.assertTrue(all(i["duration_s"] == (2.5 if i["kind"] == "ACTIVE" else 2.0) for i in pinch))
-        self.assertEqual([(i["gesture"], i["rep"]) for i in plan if i.get("demo")], [("DOUBLE_PINCH", 1), ("REST", 1)])
+        self.assertEqual([(i["gesture"], i["rep"]) for i in plan if i.get("intro")], [("DOUBLE_PINCH", 1), ("REST", 1)])
 
     def test_free_plan_speeds(self):
         """Every activity at SLOW, NORMAL, FAST in that order, exactly 10 s each, labelled FREE_<ACT>_<SPEED>."""
@@ -111,45 +111,6 @@ class StudioPlanTests(unittest.TestCase):
                 json.dump(d, f)
             with self.assertRaises(AssertionError):
                 sp.load_studio(p)
-
-
-class DemoGifTests(unittest.TestCase):
-    def test_label_validated(self):
-        import make_demo_gif as m
-        with self.assertRaises(ValueError):
-            m.make_gif("x.mp4", "pinch")
-
-    def test_roundtrip(self):
-        import numpy as np
-        import imageio.v3 as iio
-        from PIL import Image
-        import make_demo_gif as m
-        with tempfile.TemporaryDirectory() as tmp:
-            src = os.path.join(tmp, "t.mp4")
-            frames = [np.full((96, 128, 3), 20 * i, np.uint8) for i in range(10)]
-            iio.imwrite(src, frames, fps=10)
-            out = m.make_gif(src, "TEST_CLIP", out_dir=tmp)
-            self.assertEqual(out, os.path.join(tmp, "TEST_CLIP.gif"))
-            with Image.open(out) as g:
-                self.assertGreaterEqual(g.n_frames, 10)
-                self.assertEqual(g.width, 320)
-                self.assertIn("loop", g.info)
-
-
-    def test_gif_frame_rate_matches_playback(self):
-        """The GUI shows frame int(t * hand_demo.FPS) and ignores GIF durations: the GIF must be made at that rate."""
-        import numpy as np
-        import imageio.v3 as iio
-        from PIL import Image
-        import hand_demo, make_demo_gif as m
-        with tempfile.TemporaryDirectory() as tmp:
-            src = os.path.join(tmp, "t.mp4")
-            iio.imwrite(src, [np.full((96, 128, 3), 8 * i, np.uint8) for i in range(30)], fps=30)  # 1 s, all frames differ
-            with Image.open(m.make_gif(src, "TEST_CLIP", out_dir=tmp)) as g:
-                self.assertLessEqual(abs(g.info["duration"] - round(1000 / hand_demo.FPS)), 10)
-                self.assertAlmostEqual(g.n_frames, hand_demo.FPS, delta=1)  # 1 s of video = FPS frames
-
-
 
 
 class LiveDotTests(unittest.TestCase):
@@ -547,6 +508,29 @@ class StudioGuiTests(unittest.TestCase):
         counted = [b for b in q["blocks"] if b["block_id"] not in meta["superseded_blocks"] and b["block_id"] != len(blocks)]
         self.assertTrue(all(b["n_acc"] > 0 for b in counted), counted)
 
+    def test_written_instruction_before_each_gesture(self):
+        """No demonstration: each gesture's written instruction shows before its first rep only, then 3-2-1;
+        the instruction stays on screen during the reps."""
+        from unittest import mock
+        import studio_gui
+        orig = studio_gui.reps_plan
+        with mock.patch.object(studio_gui, "reps_plan", lambda proto, g: orig({**proto, "reps": 2}, ["DOUBLE_PINCH", "FLICK_UP"])):
+            app, s = self._start("REPS", lambda a: a.phase == "intro", "--scale", "0.2")
+        instr = s.proto["instructions"]
+        seen = []  # (gesture, rep) of every intro shown, with what it said
+        last = None
+        while len(s.blocks) < 8:
+            if app.phase == "intro" and (app.it["gesture"], app.it["rep"]) != last:
+                last = (app.it["gesture"], app.it["rep"])
+                seen.append((*last, app.v["stat"].get(), app.v["big"].get(), app.v["instr"].get()))
+            if app.phase == "active":
+                self.assertEqual(app.v["instr"].get(), instr[app.it["gesture"]])  # still visible while recording
+            self.win.update()
+        self.assertEqual(seen, [("DOUBLE_PINCH", 1, "HOW TO DO IT", "DOUBLE PINCH", instr["DOUBLE_PINCH"]),
+                                ("FLICK_UP", 1, "HOW TO DO IT", "FLICK UP", instr["FLICK_UP"])])
+        self.assertFalse(hasattr(app, "demo"))  # no demonstration widget any more
+        self._end_early_twice(app, s)
+
     def test_redo_first_rest_rep_requeues_it(self):
         """REST-only session: Redo on block 1 really re-queues REST rep 1 (block_session alone can't for block 1)."""
         from unittest import mock
@@ -559,19 +543,19 @@ class StudioGuiTests(unittest.TestCase):
         self.assertEqual((s.next_item()["gesture"], s.next_item()["rep"]), ("REST", 1))
         self._end_early_twice(app, s)
 
-    def test_redo_rest_during_next_demo_replays_rest_intro(self):
-        """Redo while the next gesture's clip plays: the redone REST gets its own intro, not the other gesture's GO."""
+    def test_redo_rest_during_next_instruction_replays_rest_intro(self):
+        """Redo while the next gesture's instruction shows: the redone REST gets its own intro, not the other gesture's GO."""
         from unittest import mock
         import studio_gui
         orig = studio_gui.reps_plan
         with mock.patch.object(studio_gui, "reps_plan", lambda proto, g: orig({**proto, "reps": 2}, ["REST", "FLICK_UP"])):
-            app, s = self._start("REPS", lambda app: app.phase == "demo" and app.it["gesture"] == "FLICK_UP",
+            app, s = self._start("REPS", lambda app: app.phase == "intro" and app.it["gesture"] == "FLICK_UP",
                                  "--scale", "0.2")
         self.assertTrue(app.b_redo.instate(["!disabled"]))
         app.redo()
         self.assertEqual((app.phase, s.next_item()["gesture"], s.next_item()["rep"]), ("wait", "REST", 2))
-        self._pump(app, lambda app: app.phase in ("demo", "active"), "redo")
-        self.assertEqual((app.phase, app.it["gesture"]), ("demo", "REST"))
+        self._pump(app, lambda app: app.phase in ("intro", "active"), "redo")
+        self.assertEqual((app.phase, app.it["gesture"]), ("intro", "REST"))
         self._end_early_twice(app, s)
 
     def test_end_early_during_reps_countdown(self):

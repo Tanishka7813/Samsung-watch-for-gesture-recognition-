@@ -17,8 +17,7 @@ tools/            Laptop tools (Python)
   collect.py        labelled data collection GUI, per repetition (Phase 3)
   block_session.py  data collection app (default: 2 min per gesture, GESTURE/RELAX loop; also 15-rep and 15-min block modes)
   studio.py         Collection Studio: gesture reps, free activity and dot following for many participants (+ studio_gui, studio_plan, studio_live)
-  make_demo_gif.py  phone video -> demos/<LABEL>.gif clip for the Studio
-  hand_demo.py      animated hand demonstrations shown before every rep
+  hand_demo.py      animated hand demonstrations (older collectors only; the Studio shows written instructions)
   check_dataset.py  dataset quality re-check
   check_csv.py      quality check for CSVs recorded on the watch
   fake_watch.py     protocol-accurate watch simulator (tests only)
@@ -69,7 +68,7 @@ docs/             SETUP.md, ARCHITECTURE.md, GESTURE_PROTOCOL.md
    .\.venv\Scripts\python tools\fake_watch.py
    .\.venv\Scripts\python tools\studio.py --watch 127.0.0.1
    ```
-   With a `127.x` watch IP and no `--root`, the Studio writes into a new temp folder (it prints the path), so practice sessions and test participants never reach `data\participants`. Sessions recorded from a `127.x` watch are marked `simulated` and are excluded from the combined training file. Self-test (about 25 s, no window): `tools\studio.py --selftest`. Gesture clips: `tools\make_demo_gif.py <video> <LABEL>`. Details: [docs/GESTURE_PROTOCOL.md](docs/GESTURE_PROTOCOL.md#collection-studio-2026-12-11).
+   With a `127.x` watch IP and no `--root`, the Studio writes into a new temp folder (it prints the path), so practice sessions and test participants never reach `data\participants`. Sessions recorded from a `127.x` watch are marked `simulated` and are excluded from the combined training file. Self-test (about 25 s, no window): `tools\studio.py --selftest`. Details: [docs/GESTURE_PROTOCOL.md](docs/GESTURE_PROTOCOL.md#collection-studio-2026-12-11).
 6. **Run the tests:**
    ```powershell
    .\.venv\Scripts\python -m unittest discover tests

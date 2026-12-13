@@ -122,17 +122,19 @@ class SensorRecorderService : Service(), SensorEventListener {
     }
 
     /** On the "imu" thread (no sample is written meanwhile): the laptop confirmed it saved the session, so this
-     *  recording's backup file is deleted and a fresh one started; counters reset. Sensors and streaming keep running. */
+     *  recording's backup and every earlier backup (idle tails left between OK and Stop, older recordings) are
+     *  deleted and a fresh file started; counters reset. Sensors and streaming keep running. */
     private fun refresh(id: String) {
         val old = live.value.file?.let(::File)
         writer?.close()
         val file = newFile().let { if (it == old) File(it.parentFile, it.nameWithoutExtension + "_b.csv") else it }
         writer = file.bufferedWriter().apply { write(HEADER) }
-        old?.delete()
+        val stale = Backups.stale(file.parentFile?.listFiles()?.toList() ?: emptyList(), keep = file)
+        stale.forEach { it.delete() }
         accN = 0; gyroN = 0; lastAccUiNs = 0; lastGyroUiNs = 0
         accRate.reset(); gyroRate.reset()
         live.value = live.value.copy(file = file.absolutePath, acc = Reading(), gyro = Reading())
-        Log.i(TAG, "Session $id saved on the laptop: deleted ${old?.name}, recording to ${file.name}")
+        Log.i(TAG, "Session $id saved on the laptop: deleted ${stale.size} backup(s) incl. ${old?.name}, recording to ${file.name}")
     }
 
     override fun onDestroy() {

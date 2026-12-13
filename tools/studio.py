@@ -103,7 +103,6 @@ class StudioSession(BlockSession):
         if not allowed(mode, posture):
             raise AssertionError(f"{mode} is not allowed while {posture}")
         self.live_dot, self.live_dot_error, self._shown = live, None, live is not None  # (BlockSession.live is its sample counter) set before the receiver thread starts
-        self.demo_clips = []  # the GUI appends the demo clips it showed
         # set before super().__init__: its receiver thread calls _on_sample at once
         self.superseded = set()  # block_ids of attempts that were repeated (auto-retry or Redo); kind SUPERSEDED on close
         self.redo_reason, self.attempt_of = {}, {}  # block_id -> "redone" | "no_data"; block_id -> attempt number
@@ -201,7 +200,7 @@ class StudioSession(BlockSession):
         i = b["block_id"] - 1  # plan and blocks line up: block n is plan[n-1]
         nxt = self.plan[i + 1] if i + 1 < len(self.plan) else None
         has_reset = nxt and nxt["kind"] == "RESET" and nxt["rep"] == b["rep"] and nxt["gesture"] == b["gesture"]
-        again = [{k: v for k, v in self.plan[i].items() if k != "demo"}]  # the demo is shown once per gesture
+        again = [{k: v for k, v in self.plan[i].items() if k != "intro"}]  # the instruction is shown once per gesture
         again += [dict(nxt)] if has_reset else []
         n = len(self.blocks) + (1 if self.cur and self.cur is not b else 0)  # after a RESET that is still running
         self.plan[n:n] = again
@@ -233,7 +232,7 @@ class StudioSession(BlockSession):
                                              "live_dot_error": self.live_dot_error,
                                              "superseded_blocks": sorted(self.superseded),
                                              "attempts": self.attempts(),
-                                             "demo_clips": self.demo_clips, "plan": self.plan, **(extra or {})})
+                                             "plan": self.plan, **(extra or {})})
         if self.superseded:  # repeated attempts keep their data but leave the gesture's count: kind SUPERSEDED
             path = os.path.join(self.dir, "metadata", "blocks.csv")
             with open(path, newline="") as f:

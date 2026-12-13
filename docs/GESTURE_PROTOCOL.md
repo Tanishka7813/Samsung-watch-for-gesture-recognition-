@@ -207,7 +207,7 @@ Only the **central instruction** changes with the workflow: **FORWARD** (red whi
 
 | Mode | What the participant does | Segment labels (`kind`) |
 |---|---|---|
-| 1. Gesture reps (`REPS`) | Name, demonstration (once per gesture, before its first rep), 3-2-1, GO (2.5 s), RESET (2 s); REST holds 3 s, no RESET. Exactly 15 final reps per ticked gesture (see "Exactly 15" and "Redo" below) | gesture name (`ACTIVE`), `RESET`, earlier attempts `SUPERSEDED` |
+| 1. Gesture reps (`REPS`) | Name, written instruction (once per gesture, before its first rep, 5 s to read; it stays on screen during the reps), 3-2-1, GO (2.5 s), RESET (2 s); REST holds 3 s, no RESET. Exactly 15 final reps per ticked gesture (see "Exactly 15" and "Redo" below) | gesture name (`ACTIVE`), `RESET`, earlier attempts `SUPERSEDED` |
 | 3. Free activity (`FREE`) | Every activity of the posture (sitting: typing, mouse, drinking, talking, scratching, check watch, phone; standing: talking, check watch, pointing, pockets; walking: walk, walk check watch, carry), in shuffled order, at each speed in order SLOW, NORMAL, FAST for exactly 10 s each, each after a 3 s speed banner (not recorded). After each activity, a 4 s block with a red "DO <GESTURE> NOW" | `FREE_<ACTIVITY>_<SPEED>` (`FREE`), e.g. `FREE_DRINKING_SLOW`; `PROMPTED_<GESTURE>` (`PROMPTED`) |
 | 2. Dot activity (`DOT`) | Moves the forearm so it follows a dot on a 600 px canvas. Per direction (8, shuffled): 2 s hold at the centre, then the dot moves out and back for exactly 10 s at each speed in order SLOW (80 px/s), NORMAL (150 px/s), FAST (250 px/s), each after a 3 s speed banner (not recorded). 4 directions add a gesture trial: a 3.5 s centre hold with a gesture asked, or one SLOW outward move with a gesture asked, then a return | `DOT_<DIRECTION>_<SPEED>` (`DOT`), `DOT_HOLD` (`DOT_HOLD`), `DOT_RETURN` (`DOT_RETURN`), `DOT_HOLD_<GESTURE>` (`DOT_HOLD`) / `DOT_MOVE_<DIRECTION>_<GESTURE>` (`DOT`) for gesture trials |
 
@@ -229,9 +229,9 @@ Sessions are stored as `data/participants/<ID>_<Name>/Session_<N>/`, for example
 
 **Speeds (10 s each).** At 100 Hz a 10 s block holds 1000 samples per sensor, plenty for 1 s training windows (about 90 per block). The limit is variety: a SLOW repetitive activity (drinking, scratching) fits only one or two movement cycles in 10 s, so each person contributes few cycles per speed. More participants, or more time per speed, would add variety. The 10 s is not changed without the person's say.
 
-**Watch refresh after a session.** When the operator clicks OK on the session summary, the laptop sends `GWG_SAVED <participant folder>/<session>` to the watch (UDP port 5006) and waits for `GWG_SAVED_OK`, retrying 5 times. The watch accepts it only from the laptop it streams to. Without stopping the sensors or the stream, it then closes its backup CSV of the recording, deletes it, starts a fresh one and resets its counters; the app stays open. If the watch does not answer (asleep, stopped, out of range), the laptop keeps the confirmation and sends it again after the next session, and the watch keeps its backup until then.
+**Watch refresh after a session.** When the operator clicks OK on the session summary, the laptop sends `GWG_SAVED <participant folder>/<session>` to the watch (UDP port 5006) and waits for `GWG_SAVED_OK`, retrying 5 times. The watch accepts it only from the laptop it streams to. Without stopping the sensors or the stream, it then closes its backup CSV, starts a fresh one, deletes every other backup CSV (`imu_*.csv`: the confirmed session's and any idle tail left between OK and Stop or from earlier recordings) and resets its counters; the app stays open. The file being recorded is never deleted, and nothing is deleted before a confirmation. If the watch does not answer (asleep, stopped, out of range), the laptop keeps the confirmation and sends it again after the next session, and the watch keeps its backup until then.
 
-**Postures.** SITTING, STANDING or WALKING, stored in the metadata. WALKING allows FREE only (the REPS and DOT buttons are greyed out). Before a walking session the gesture clips are shown once.
+**Postures.** SITTING, STANDING or WALKING, stored in the metadata. WALKING allows FREE only (the REPS and DOT buttons are greyed out). Before a walking session the written instruction of each gesture that may be prompted is shown once.
 
 **Standard session (about 30 minutes).** A checkbox runs the modes back to back as separate sessions.
 
@@ -243,19 +243,11 @@ Sessions are stored as `data/participants/<ID>_<Name>/Session_<N>/`, for example
 
 Single modes can still be picked. "End early" stops the queue.
 
-**Clip workflow.** Film each gesture with a phone, then:
-
-```powershell
-.\.venv\Scripts\python tools\make_demo_gif.py <video> <LABEL>
-```
-
-This writes `demos/<LABEL>.gif` (320 px wide, 25 fps, at most 3 s, looping). The Studio shows `demos/<LABEL>.gif` if it exists; otherwise the drawn hand from `hand_demo.py` if there is one; otherwise the instruction text only. The clips used are saved as `demo_clips` in the session metadata.
-
-The design spec said about 15 fps; the clips are made at 25 fps (`hand_demo.FPS`) because the Studio plays clip frames at that rate, so a 15 fps clip would run 1.7 times too fast.
+**No demonstrations (2026-12-13).** The Studio shows no video, GIF or animation. Each gesture's written instruction (`instructions` in `protocols/studio_gestures.json`) is shown before its first rep, with the gesture name, and stays on screen during the reps. The older collection tools (`collect.py`, `block_session.py`) still use `hand_demo.py`.
 
 **Output.** The session layout is the same as for block sessions (`segments/`, `raw/`, manifest, `quality_report.json`, `session_metadata.json`), plus:
 - `raw/target.csv` (DOT only, about 60 rows per second): `laptop_ns,x,y,vx,vy,phase`, the dot's position and velocity in px, relative to the canvas centre (y < 0 is up, which is forearm FORWARD).
-- New metadata fields: `participant_id`, `participant_name`, `session_number`, `session_description`, `superseded_blocks`, `mode`, `posture`, `gestures_ticked`, `studio_version`, `live_dot_shown`, `live_dot_error`, `demo_clips`, `minutes` (FREE), `plan` (the block plan used), and `time_scale` for time-compressed test runs.
+- New metadata fields: `participant_id`, `participant_name`, `session_number`, `session_description`, `superseded_blocks`, `mode`, `posture`, `gestures_ticked`, `studio_version`, `live_dot_shown`, `live_dot_error`, `minutes` (FREE), `plan` (the block plan used), and `time_scale` for time-compressed test runs.
 - Posture and mode are not in the segment files: join on participant + session with `session_metadata.json`. There `mode` and `posture` are top-level (and also under `metadata`); `gestures_ticked`, `studio_version` and the wrist used are under `metadata`.
 - Prompt events (`prompt`) in the session events, one per prompted FREE or DOT block.
 - `usable_reps_per_gesture` in `quality_report.json` for REPS sessions.

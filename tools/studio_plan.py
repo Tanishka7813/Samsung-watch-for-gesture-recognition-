@@ -67,7 +67,7 @@ def reps_plan(proto, gestures):
     plan = plan_blocks({**proto, "mode": "reps", "sequence": gestures})
     for i in plan:
         if i["kind"] == "ACTIVE" and i["rep"] == 1:
-            i["demo"] = True
+            i["intro"] = True  # written instruction before the gesture's first rep
     return plan
 
 

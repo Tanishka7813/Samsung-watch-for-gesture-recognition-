@@ -8,7 +8,6 @@ import tkinter as tk
 from tkinter import ttk, messagebox
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-import hand_demo  # noqa: E402
 from block_session import REPO  # noqa: E402
 from receiver import now_ns  # noqa: E402
 from studio import JUDGE_WAIT_S, STALL_S, confirm_saved, StudioSession, PID_RE, participant_folder, name_conflict, session_exists  # noqa: E402
@@ -19,6 +18,7 @@ from studio_plan import (MODES, POSTURES, allowed, standard_session, load_studio
 PROTOS = {"REPS": "studio_gestures.json", "FREE": "studio_free.json", "DOT": "studio_dot.json"}
 MODE_NAMES = {"REPS": "Gesture reps", "FREE": "Free activity", "DOT": "Dot following"}
 CANVAS = 600
+INSTRUCTION_S = 5.0  # seconds to read a gesture's written instruction before its first rep
 PROMPT_S = 3.0  # the FREE prompt stays on screen this long
 MIN_S = 0.3     # --scale keeps every block at least this long so the watch still delivers samples
 DOT_R, LIVE_R = 14, 10
@@ -186,8 +186,6 @@ class App:
         M.grid(row=0, column=1, sticky="nsew")
         self.M = M
         self.f_text = tk.Frame(M, bg=BG)
-        self.demo = tk.Label(self.f_text, bg=BG)
-        self.demo.pack(side="left", padx=10)
         col = tk.Frame(self.f_text, bg=BG)
         col.pack(side="left", fill="both", expand=True, pady=20)
         self.v, self.lbl = {}, {}
@@ -297,7 +295,6 @@ class App:
             self.text(title=MODE_NAMES[mode], rep="", stat="Tap Start on the watch, then Start here.", big="",
                       instr="", last="")
             self.cv.itemconfig(self.t_dot, text="Tap Start on the watch, then Start here.")
-            self.demo.config(image="")
 
     # --- small helpers -------------------------------------------------------------------------------------
     def text(self, **kw):
@@ -323,27 +320,6 @@ class App:
     def set_phase(self, p):
         self.phase, self.t_phase = p, time.monotonic()
 
-    def show(self, img):
-        from PIL import ImageTk
-        self.photo = ImageTk.PhotoImage(img)
-        self.demo.config(image=self.photo)
-
-    def clip(self, g):
-        """Frames of g's demonstration: demos/<LABEL>.gif if it exists, else hand_demo's drawn hand, else None (text only)."""
-        if os.path.exists(hand_demo.clip_path(g)):
-            if g not in self.s.demo_clips:
-                self.s.demo_clips.append(g)
-            return hand_demo.frames(g, self.wrist)
-        key = hand_demo.demo_label(g)
-        return hand_demo.frames(key, self.wrist) if key else None
-
-    def play(self, el):
-        """Show the clip frame for el seconds into it; True once the clip (plus 0.5 s) is over."""
-        if self.frames and el < self.demo_dur:
-            self.show(self.frames[min(int(el * hand_demo.FPS), len(self.frames) - 1)])
-        return el >= self.demo_dur + 0.5
-
-    # --- session control ---------------------------------------------------------------------------------
     def start(self):
         pid, name = self.v_pid.get().strip().upper(), " ".join(self.v_name.get().split())
         new = pid not in self.parts
@@ -413,7 +389,7 @@ class App:
             self.queue = []
             self.lock(False)
             return self.error("Network", f"Could not open the UDP port: {e}\nIs receiver.py or another collector running?")
-        self.mode, self.blk, self.it, self.paused, self.frames = mode, None, None, False, None
+        self.mode, self.blk, self.it, self.paused = mode, None, None, False
         self.last_g = self.announced = self.redone = self.act = None
         self.pending, self.fails, self.redo_now, self.last_end = None, 0, None, None
         self.retries, self.force_intro, self.prompted, self.span_end, self.prompt_until = 0, False, False, 0.0, 0.0
@@ -421,11 +397,10 @@ class App:
         self.b_pause.config(text="Pause")
         self.show_mode(mode)
         self.text(title=MODE_NAMES[mode], rep="", stat="", big="", instr="", last="")
-        self.demo.config(image="")
         print("STUDIO", mode, self.s.dir, flush=True)
         if mode == "FREE" and j["posture"] == "WALKING":
-            self.clip_q = list(j["prompts"])
-            self.next_clip()
+            self.instr_q = list(j["prompts"])
+            self.next_instruction()
         else:
             self.set_phase("wait")
 
@@ -446,7 +421,7 @@ class App:
             self.pending = None
         self.redone = b["block_id"]
         self.text(last=f"{self.disp(b['gesture'])} rep {b['rep']} will be redone")
-        if self.phase in ("demo", "count"):  # the next gesture's clip or countdown is on: show the redone rep's intro instead
+        if self.phase in ("intro", "count"):  # the next gesture's instruction or countdown is on: show the redone rep's instead
             self.force_intro = True
             self.set_phase("wait")
 
@@ -559,7 +534,7 @@ class App:
             with open(self.ip_file, "w") as f:  # remembered for next time (broadcast discovery can be blocked by routers)
                 f.write(s.rx.watch)
             self.ip_saved = True
-        el = (time.monotonic() - self.t_phase) / self.k  # screen timings (clips, countdown) follow --scale
+        el = (time.monotonic() - self.t_phase) / self.k  # screen timings (instructions, countdown) follow --scale
         getattr(self, "step_" + self.mode.lower())(s, ok, el)
         if self.s is not s:  # the session finished in this step
             return
@@ -645,22 +620,22 @@ class App:
         Image.frombuffer("RGB", (W, H), buf, "raw", "BGRX", 0, 1).save(self.a.shot)
         print("SHOT", self.a.shot, flush=True)
 
-    # --- REPS: name -> clip (demo items) -> 3-2-1 -> GO -> RESET, as in docs/GESTURE_PROTOCOL.md ---------------------
+    # --- REPS: name -> written instruction (first rep) -> 3-2-1 -> GO -> RESET ---------------------
     def header(self, g, r, mark=""):
         self.text(title=f"CURRENT GESTURE: {self.disp(g)}", rep=f"rep {r}/{self.s.proto['reps']}{mark}")
 
     def r_intro(self, s, it):
+        """Before a gesture's first rep: its written instruction, INSTRUCTION_S to read, then 3-2-1. Later REST reps
+        (and a rep after a pause or redo) only get a short GET READY; the instruction stays on screen during reps."""
         g = it["gesture"]
         self.it = it
         self.header(g, it["rep"])
-        self.frames = self.clip(g) if it.get("demo") else None
-        self.demo_dur = len(self.frames) / hand_demo.FPS if self.frames else 0.0
-        if not self.frames:
-            self.demo.config(image="")
-        self.text(stat=("DEMONSTRATION" if self.frames else "GET READY", "#1565c0"), big=("watch" if self.frames else "", "#1565c0"),
+        first = bool(it.get("intro"))
+        self.intro_s = INSTRUCTION_S if first else 0.5
+        self.text(stat=("HOW TO DO IT" if first else "GET READY", "#1565c0"), big=(self.disp(g) if first else "", "#1565c0"),
                   instr=s.proto["instructions"].get(g, f"Perform {self.disp(g)}."))
         s.mark("start", "transition", len(s.blocks) + 1, g)
-        self.set_phase("demo")
+        self.set_phase("intro")
 
     def r_begin(self, s, it):
         self.it, self.blk = it, s.begin_block()
@@ -741,13 +716,13 @@ class App:
             elif self.paused:
                 self.text(stat=("PAUSED – click Resume", "#9e9e9e"), big="")
                 self.force_intro = True
-            elif it.get("demo") or it["gesture"] in P["rest_labels"] or self.force_intro:
+            elif it.get("intro") or it["gesture"] in P["rest_labels"] or self.force_intro:
                 self.force_intro = False
                 self.r_intro(s, it)
             else:
                 self.header(it["gesture"], it["rep"])
                 self.r_begin(s, it)
-        elif ph == "demo" and self.play(el):
+        elif ph == "intro" and el >= self.intro_s:
             self.count = int(P["countdown_s"])
             self.text(stat=("COUNTDOWN 3, 2, 1", "#1565c0"), big=(str(self.count), "#1565c0"))
             self.beep(600)
@@ -857,27 +832,22 @@ class App:
             self.live_xy = list(it["from_xy"])  # the live dot recentres on the target at every hold
         self.set_phase("block")
 
-    def next_clip(self):  # walking FREE: every gesture that may be prompted, shown once before recording starts
-        if not self.clip_q:
-            self.demo.config(image="")
+    def next_instruction(self):  # walking FREE: how to do each gesture that may be prompted, before recording starts
+        if not self.instr_q:
             return self.set_phase("wait")
-        g = self.clip_q.pop(0)
-        self.frames = self.clip(g)
-        self.demo_dur = len(self.frames) / hand_demo.FPS if self.frames else 2.5
-        if not self.frames:
-            self.demo.config(image="")
+        g = self.instr_q.pop(0)
         self.text(title="BEFORE WE START: THE GESTURES YOU MAY BE ASKED FOR", big=(self.disp(g), "#1565c0"),
                   instr=self.gp["instructions"].get(g, ""), stat="")
-        self.set_phase("clips")
+        self.set_phase("instructions")
 
     def step_free(self, s, ok, el):
         if self.phase == "banner":
             return self.banner_step(s, el, ok)
         if self.phase == "block" and not ok:
             return self.stall(s)
-        if self.phase == "clips":
-            if self.play(el):
-                self.next_clip()
+        if self.phase == "instructions":
+            if el >= INSTRUCTION_S:
+                self.next_instruction()
             return
         if self.phase == "wait":
             return self.wait_or_begin(s, ok)
