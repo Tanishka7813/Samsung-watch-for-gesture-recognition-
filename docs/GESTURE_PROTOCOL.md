@@ -192,14 +192,34 @@ Only the **central instruction** changes with the workflow: **FORWARD** (red whi
 
 **Labels.** All labels are UPPER_CASE.
 
-| Label | Definition shown to participants | Group |
+| Label | Intended computer action (later; nothing is done now) | Ticked by default |
 |---|---|---|
-| `DOUBLE_PINCH` | Thumb tip taps the index fingertip twice, quickly | main |
-| `FLICK_UP` | Quick upward flick of the hand at the wrist, then back; the forearm stays still | main |
-| `FLICK_DOWN` | Same, downward | main |
-| `DOUBLE_ROTATION` | Outward twist of the forearm so the palm turns up, then back, done twice, quickly | main |
-| `REST` | Hand relaxed and still | main |
-| `SINGLE_PINCH`, `FIST_CLENCH`, `FLICK_LEFT`, `FLICK_RIGHT`, `DOUBLE_TAP` | defined in `studio_gestures.json` | spare (unticked by default) |
+| `DOUBLE_PINCH` | Left click | yes |
+| `FLICK_UP` | Scroll up | yes |
+| `FLICK_DOWN` | Scroll down | yes |
+| `DOUBLE_ROTATION` | Toggle control mode ON/OFF | yes |
+| `REST` | No action (hand at rest) | yes |
+| `SINGLE_PINCH` | Right click | no |
+| `FIST_CLENCH` | No action yet (quick clench, for comparison) | no |
+| `FLICK_LEFT` | Previous page | no |
+| `FLICK_RIGHT` | Next page | no |
+| `DOUBLE_TAP` | Double click | no |
+| `FORWARD` | Cursor up | no |
+| `BACKWARD` | Cursor down | no |
+| `FORWARD_RIGHT` | Diagonal cursor movement (up-right) | no |
+| `FORWARD_LEFT` | Diagonal cursor movement (up-left) | no |
+| `BACKWARD_RIGHT` | Diagonal cursor movement (down-right) | no |
+| `BACKWARD_LEFT` | Diagonal cursor movement (down-left) | no |
+| `FIST_CLENCH_HOLD` | Drag an object (hold) | no |
+| `RELEASE_FIST` | Drop / release the object | no |
+| `TRIPLE_PINCH` | Copy | no |
+| `LONG_PINCH` | Paste | no |
+| `CLOCKWISE_ROTATION` | Zoom in | no |
+| `ANTICLOCKWISE_ROTATION` | Zoom out | no |
+
+All 22 labels are collected the same way (15 reps, 2.5 s GO, 2 s RESET; REST 3 s without RESET). Each has numbered step-by-step instructions in `instructions` of `protocols/studio_gestures.json`. Before a session the Studio shows all of them as a guide, with each gesture's intended action. Before a gesture's first rep it shows that gesture's action and steps, which stay on screen during its reps. The actions are a reference for later work: the Studio performs none of them.
+
+**Added 2026-12-13:** the forearm movements `FORWARD`, `BACKWARD`, `FORWARD_RIGHT`, `FORWARD_LEFT`, `BACKWARD_RIGHT` and `BACKWARD_LEFT`, under the label names of the earlier repetition protocol so they join those recordings. Also `FIST_CLENCH_HOLD` (close the fist and keep it closed while moving the forearm, for drag research), `RELEASE_FIST` (the fist is closed before GO and opened at GO), `TRIPLE_PINCH`, `LONG_PINCH` (hold about 1.5 s), `CLOCKWISE_ROTATION` and `ANTICLOCKWISE_ROTATION` (a quarter turn of the hand, seen along the forearm toward the fingers, then back). `FIST_CLENCH` keeps its quick clench-and-open.
 
 `DOUBLE_PINCH` and `DOUBLE_TAP` are separate classes. Old `DOUBLE_TAP` data keeps its label; training may merge the two later only if they look alike.
 

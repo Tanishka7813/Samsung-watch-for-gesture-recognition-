@@ -100,6 +100,38 @@ class StudioPlanTests(unittest.TestCase):
         self.assertTrue(all(0 <= sp.target_state(mv, t / 10)[0] <= 240 for t in range(101)))
         self.assertEqual(sp.target_state(plan[0], 1.0)[2:], (0, 0))
 
+    def test_full_gesture_list(self):
+        """Original gestures kept, movements under the older protocol's label names, 6 new labels, each with an
+        intended action and step-by-step instruction; no duplicates."""
+        p = sp.load_studio(P("studio_gestures.json"))
+        allg = p["gestures"] + p["spares"]
+        self.assertEqual(len(allg), len(set(allg)))
+        original = ["DOUBLE_PINCH", "FLICK_UP", "FLICK_DOWN", "DOUBLE_ROTATION", "REST", "SINGLE_PINCH", "FIST_CLENCH",
+                    "FLICK_LEFT", "FLICK_RIGHT", "DOUBLE_TAP"]
+        self.assertEqual(allg[:10], original)
+        old = json.load(open(P("reps_default.json"), encoding="utf-8"))["sequence"]
+        moves = ["FORWARD", "BACKWARD", "FORWARD_RIGHT", "FORWARD_LEFT", "BACKWARD_RIGHT", "BACKWARD_LEFT"]
+        self.assertTrue(set(moves) <= set(allg) and set(moves) <= set(old))  # same names as the existing recordings
+        new = ["FIST_CLENCH_HOLD", "RELEASE_FIST", "TRIPLE_PINCH", "LONG_PINCH", "CLOCKWISE_ROTATION", "ANTICLOCKWISE_ROTATION"]
+        self.assertTrue(set(new) <= set(allg))
+        self.assertEqual(p["gestures"], ["DOUBLE_PINCH", "FLICK_UP", "FLICK_DOWN", "DOUBLE_ROTATION", "REST"])  # ticked by default
+        actions = {"FORWARD": "Cursor up", "BACKWARD": "Cursor down", "FIST_CLENCH_HOLD": "Drag an object (hold)",
+                   "RELEASE_FIST": "Drop / release the object", "SINGLE_PINCH": "Right click", "DOUBLE_PINCH": "Left click",
+                   "DOUBLE_TAP": "Double click", "FLICK_UP": "Scroll up", "FLICK_DOWN": "Scroll down",
+                   "FLICK_LEFT": "Previous page", "FLICK_RIGHT": "Next page", "CLOCKWISE_ROTATION": "Zoom in",
+                   "ANTICLOCKWISE_ROTATION": "Zoom out", "DOUBLE_ROTATION": "Toggle control mode ON/OFF",
+                   "TRIPLE_PINCH": "Copy", "LONG_PINCH": "Paste"}
+        for g, act in actions.items():
+            self.assertEqual(p["actions"][g], act, g)
+        for g in ("FORWARD_RIGHT", "FORWARD_LEFT", "BACKWARD_RIGHT", "BACKWARD_LEFT"):
+            self.assertTrue(p["actions"][g].startswith("Diagonal cursor movement"), g)
+        for g in allg:  # numbered steps for a first-timer
+            self.assertTrue(p["instructions"][g].startswith("1. ") and "\n2. " in p["instructions"][g], g)
+            self.assertIn(g, p["actions"])
+        plan = sp.reps_plan(p, new + moves)  # every new label is collected like the others: 15 reps (+ RESET)
+        for g in new + moves:
+            self.assertEqual(sum(1 for i in plan if i["gesture"] == g and i["kind"] == "ACTIVE"), 15, g)
+
     def test_bad_label_rejected(self):
         with open(P("studio_gestures.json"), encoding="utf-8") as f:
             d = json.load(f)
@@ -524,12 +556,40 @@ class StudioGuiTests(unittest.TestCase):
                 last = (app.it["gesture"], app.it["rep"])
                 seen.append((*last, app.v["stat"].get(), app.v["big"].get(), app.v["instr"].get()))
             if app.phase == "active":
-                self.assertEqual(app.v["instr"].get(), instr[app.it["gesture"]])  # still visible while recording
+                self.assertEqual(app.v["instr"].get(), app.how_to(app.it["gesture"]))  # still visible while recording
             self.win.update()
-        self.assertEqual(seen, [("DOUBLE_PINCH", 1, "HOW TO DO IT", "DOUBLE PINCH", instr["DOUBLE_PINCH"]),
-                                ("FLICK_UP", 1, "HOW TO DO IT", "FLICK UP", instr["FLICK_UP"])])
+        self.assertEqual(seen, [("DOUBLE_PINCH", 1, "HOW TO DO IT", "DOUBLE PINCH", app.how_to("DOUBLE_PINCH")),
+                                ("FLICK_UP", 1, "HOW TO DO IT", "FLICK UP", app.how_to("FLICK_UP"))])
+        self.assertIn("Left click", app.how_to("DOUBLE_PINCH"))
+        self.assertTrue(app.how_to("FLICK_UP").endswith(instr["FLICK_UP"]))
         self.assertFalse(hasattr(app, "demo"))  # no demonstration widget any more
         self._end_early_twice(app, s)
+
+    def test_guide_and_new_gestures_are_collected(self):
+        """Before a session the guide lists every gesture with its action; new labels record and save like the others."""
+        import csv
+        from unittest import mock
+        import studio_gui
+        orig = studio_gui.reps_plan
+        new = ["FIST_CLENCH_HOLD", "RELEASE_FIST", "TRIPLE_PINCH", "LONG_PINCH", "CLOCKWISE_ROTATION",
+               "ANTICLOCKWISE_ROTATION", "FORWARD", "BACKWARD_LEFT"]
+        app = self._app()
+        self.assertTrue(app.f_guide.winfo_manager())  # shown before a session
+        text = app.guide.get("1.0", "end")
+        for g in app.gp["gestures"] + app.gp["spares"]:
+            self.assertIn(app.disp(g), text)
+            self.assertIn("Intended action: " + app.gp["actions"][g], text)
+        self.assertIn("nothing is done on this laptop now", text)
+        with mock.patch.object(studio_gui, "reps_plan", lambda proto, g: orig({**proto, "reps": 1}, new)):
+            app, s = self._start("REPS", lambda a: a.phase == "intro", "--scale", "0.2")
+        self.assertEqual(app.f_guide.winfo_manager(), "")  # hidden during a session
+        self._pump(app, lambda a: len(a.s.blocks) >= 2 * len(new) - 1, "all new gestures", )
+        meta, blocks, read = self._end_early_twice(app, s)
+        self.assertEqual([b["label"] for b in blocks if b["kind"] == "ACTIVE"], new)
+        segs = os.listdir(os.path.join(s.dir, "segments"))
+        for g in new:
+            self.assertTrue(any(f.startswith(g + "_rep01_") for f in segs), g)
+        self.assertTrue(app.f_guide.winfo_manager())  # back after the session
 
     def test_redo_first_rest_rep_requeues_it(self):
         """REST-only session: Redo on block 1 really re-queues REST rep 1 (block_session alone can't for block 1)."""

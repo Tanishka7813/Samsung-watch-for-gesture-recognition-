@@ -39,8 +39,12 @@ def load_studio(path):
         spares = p.get("spares", [])
         _labels(path, p["gestures"] + spares)
         assert all(g in p["gestures"] + spares for g in p.get("sequence", [])), f"{path}: sequence not in gestures/spares"
+        for g in p["gestures"] + spares:  # every gesture says what to do (and, when given, its intended action)
+            assert g in p.get("instructions", {}), f"{path}: no instruction for {g}"
+        assert len(set(p["gestures"] + spares)) == len(p["gestures"] + spares), f"{path}: a gesture is listed twice"
         q = load_protocol(path)
         q.setdefault("spares", [])
+        q.setdefault("actions", {})
         return q
     if "activities" in p:
         for k in ("speeds", "speed_s", "banner_s", "prompt_pre_s", "prompt_post_s"):
