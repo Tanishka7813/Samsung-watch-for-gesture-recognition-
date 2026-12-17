@@ -2,3 +2,4 @@
 #   python -m venv .venv && .venv\Scripts\python -m pip install -r requirements.txt
 matplotlib==3.11.2
 numpy==2.5.5
+bleak==3.1.0      # EMG band over Bluetooth (tools/band/band_cli.py)

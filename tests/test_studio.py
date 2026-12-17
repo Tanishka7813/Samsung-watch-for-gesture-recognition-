@@ -57,48 +57,17 @@ class StudioPlanTests(unittest.TestCase):
             sp.free_plan(proto, "SITTING", [], 5, random.Random(1))
 
     def test_dot_plan(self):
-        """Per direction: centre hold, then SLOW / NORMAL / FAST for exactly 10 s each; 4 directions add a gesture trial."""
+        """8 directions x 10 takes = 80 labelled recordings, no speed levels; each take is hold, move, return."""
         proto = sp.load_studio(P("studio_dot.json"))
-        gs = ["DOUBLE_PINCH", "FLICK_UP"]
-        for seed in range(20):
-            plan = sp.dot_plan(proto, gs, random.Random(seed))
-            starts = [n for n, i in enumerate(plan) if i["label"] == "DOT_HOLD"]
-            self.assertEqual(len(starts), 8)
-            gesture_trials = 0
-            for n0, n1 in zip(starts, starts[1:] + [len(plan)]):
-                h0, *speeds = plan[n0:n0 + 4]
-                extra = plan[n0 + 4:n1]
-                self.assertEqual((h0["kind"], h0["duration_s"]), ("DOT_HOLD", 2.0))
-                d = speeds[0]["label"][len("DOT_"):-len("_SLOW")]
-                self.assertEqual([(i["label"], i["kind"], i["duration_s"], i["speed_px_s"], i["banner"]) for i in speeds],
-                                 [(f"DOT_{d}_{k}", "DOT", 10, v, k) for k, v in (("SLOW", 80), ("NORMAL", 150), ("FAST", 250))])
-                self.assertTrue(all(i["oscillate"] for i in speeds))
-                if extra:
-                    gesture_trials += 1
-                    g = extra[0]
-                    self.assertIn(g["gesture"], gs)
-                    self.assertGreaterEqual(g["duration_s"] - g["prompt_at_s"], 2.5)
-                    self.assertIn(g["label"], ("DOT_HOLD_" + g["gesture"], f"DOT_MOVE_{d}_{g['gesture']}"))
-                    if g["label"].startswith("DOT_MOVE_"):
-                        self.assertEqual((g["speed_px_s"], extra[1]["kind"]), (80, "DOT_RETURN"))
-            self.assertEqual(gesture_trials, 4)
-        fwd = next(i for i in plan if i["label"] == "DOT_FORWARD_SLOW")
-        right = next(i for i in plan if i["label"] == "DOT_RIGHT_FAST")
-        self.assertLess(fwd["to_xy"][1], 0)  # FORWARD is up on screen
-        self.assertGreater(right["to_xy"][0], 0)
-
-    def test_target_state(self):
-        """An oscillating dot goes out and back at constant speed; a hold stays put."""
-        proto = {**sp.load_studio(P("studio_dot.json")), "gesture_share": 0}
-        plan = sp.dot_plan(proto, ["DOUBLE_PINCH"], random.Random(1))
-        mv = next(i for i in plan if i["label"] == "DOT_RIGHT_SLOW")  # 240 px at 80 px/s: out 3 s, back 3 s
-        self.assertEqual(sp.target_state(mv, 0), (0.0, 0.0, 80.0, 0.0))
-        self.assertEqual(sp.target_state(mv, 1.5), (120.0, 0.0, 80.0, 0.0))
-        self.assertEqual(sp.target_state(mv, 3.0)[:2], (240.0, 0.0))
-        self.assertEqual(sp.target_state(mv, 4.5), (120.0, 0.0, -80.0, 0.0))
-        self.assertEqual(sp.target_state(mv, 6.0)[:2], (0.0, 0.0))
-        self.assertTrue(all(0 <= sp.target_state(mv, t / 10)[0] <= 240 for t in range(101)))
-        self.assertEqual(sp.target_state(plan[0], 1.0)[2:], (0, 0))
+        plan = sp.dot_plan(proto, random.Random(1))
+        self.assertEqual([i["kind"] for i in plan], ["DOT_HOLD", "DOT", "DOT_RETURN"] * 80)
+        moves = [i for i in plan if i["kind"] == "DOT"]
+        self.assertEqual(sorted(i["label"] for i in moves), sorted("DOT_" + d for d in sp.DIRECTIONS for _ in range(10)))
+        self.assertTrue(all("banner" not in i and i["duration_s"] == 3.0 for i in moves))
+        for i in moves:  # the dot sits the way the label says (FORWARD is up on screen)
+            x, y = i["to_xy"]
+            self.assertEqual((x > 0, x < 0), ("RIGHT" in i["label"], "LEFT" in i["label"]), i["label"])
+            self.assertEqual((y < 0, y > 0), ("FORWARD" in i["label"], "BACKWARD" in i["label"]), i["label"])
 
     def test_full_gesture_list(self):
         """Original gestures kept, movements under the older protocol's label names, 6 new labels, each with an
@@ -107,29 +76,30 @@ class StudioPlanTests(unittest.TestCase):
         allg = p["gestures"] + p["spares"]
         self.assertEqual(len(allg), len(set(allg)))
         original = ["DOUBLE_PINCH", "FLICK_UP", "FLICK_DOWN", "DOUBLE_ROTATION", "REST", "SINGLE_PINCH", "FIST_CLENCH",
-                    "FLICK_LEFT", "FLICK_RIGHT", "DOUBLE_TAP"]
-        self.assertEqual(allg[:10], original)
-        old = json.load(open(P("reps_default.json"), encoding="utf-8"))["sequence"]
-        moves = ["FORWARD", "BACKWARD", "FORWARD_RIGHT", "FORWARD_LEFT", "BACKWARD_RIGHT", "BACKWARD_LEFT"]
-        self.assertTrue(set(moves) <= set(allg) and set(moves) <= set(old))  # same names as the existing recordings
-        new = ["FIST_CLENCH_HOLD", "RELEASE_FIST", "TRIPLE_PINCH", "LONG_PINCH", "CLOCKWISE_ROTATION", "ANTICLOCKWISE_ROTATION"]
+                    "FLICK_LEFT", "FLICK_RIGHT"]
+        self.assertEqual(allg[:9], original)
+        self.assertFalse(set(allg) & sp.DIRECTIONS)  # movements are recorded in Dot Activity only
+        isl = ["ISL_GOOD", "ISL_COME", "ISL_GO", "ISL_EAT", "ISL_WATER", "ISL_SORRY", "ISL_TOILET", "ISL_UNDERSTAND",
+               "ISL_WHERE"]  # one-handed Indian Sign Language words, opt-in
+        self.assertEqual([g for g in allg if g.startswith("ISL_")], isl)
+        self.assertLessEqual(len(allg), 22)  # the two-column sidebar holds 22
+        for g in isl:
+            self.assertTrue(p["actions"][g].startswith("Indian Sign Language word"), g)
+        new = ["CLOCKWISE_ROTATION", "ANTICLOCKWISE_ROTATION", "FIST_CLENCH_HOLD"] + isl
         self.assertTrue(set(new) <= set(allg))
+        self.assertTrue(p["actions"]["FIST_CLENCH_HOLD"].startswith("Drag"))
         self.assertEqual(p["gestures"], ["DOUBLE_PINCH", "FLICK_UP", "FLICK_DOWN", "DOUBLE_ROTATION", "REST"])  # ticked by default
-        actions = {"FORWARD": "Cursor up", "BACKWARD": "Cursor down", "FIST_CLENCH_HOLD": "Drag an object (hold)",
-                   "RELEASE_FIST": "Drop / release the object", "SINGLE_PINCH": "Right click", "DOUBLE_PINCH": "Left click",
-                   "DOUBLE_TAP": "Double click", "FLICK_UP": "Scroll up", "FLICK_DOWN": "Scroll down",
+        actions = {"SINGLE_PINCH": "Right click", "DOUBLE_PINCH": "Left click",
+                   "FLICK_UP": "Scroll up", "FLICK_DOWN": "Scroll down",
                    "FLICK_LEFT": "Previous page", "FLICK_RIGHT": "Next page", "CLOCKWISE_ROTATION": "Zoom in",
-                   "ANTICLOCKWISE_ROTATION": "Zoom out", "DOUBLE_ROTATION": "Toggle control mode ON/OFF",
-                   "TRIPLE_PINCH": "Copy", "LONG_PINCH": "Paste"}
+                   "ANTICLOCKWISE_ROTATION": "Zoom out", "DOUBLE_ROTATION": "Toggle control mode ON/OFF"}
         for g, act in actions.items():
             self.assertEqual(p["actions"][g], act, g)
-        for g in ("FORWARD_RIGHT", "FORWARD_LEFT", "BACKWARD_RIGHT", "BACKWARD_LEFT"):
-            self.assertTrue(p["actions"][g].startswith("Diagonal cursor movement"), g)
         for g in allg:  # one short, plain sentence each
             self.assertTrue(0 < len(p["instructions"][g]) <= 90 and "\n" not in p["instructions"][g], g)
             self.assertIn(g, p["actions"])
-        plan = sp.reps_plan(p, new + moves)  # every new label is collected like the others: 15 reps (+ RESET)
-        for g in new + moves:
+        plan = sp.reps_plan(p, new)  # every new label is collected like the others: 15 reps (+ RESET)
+        for g in new:
             self.assertEqual(sum(1 for i in plan if i["gesture"] == g and i["kind"] == "ACTIVE"), 15, g)
 
     def test_bad_label_rejected(self):
@@ -213,7 +183,7 @@ class StudioSessionTests(unittest.TestCase):
 
 
 class StudioGuiTests(unittest.TestCase):
-    """The setup-panel guards and End early, on a withdrawn Tk window. P001 has a calibration profile, P002 has none."""
+    """The setup-panel guards and End early, on a withdrawn Tk window."""
 
     def setUp(self):
         import tkinter as tk
@@ -222,12 +192,9 @@ class StudioGuiTests(unittest.TestCase):
         except tk.TclError as e:
             self.skipTest(f"no display: {e}")
         self.win.withdraw()
-        self.root, self.cal = tempfile.mkdtemp(), tempfile.mkdtemp()
+        self.root = tempfile.mkdtemp()
         with open(os.path.join(self.root, "participants.csv"), "w") as f:
             f.write("id,created,wrist,handedness,age_band\nP001,x,left,right,\nP002,x,right,right,\n")
-        prof = LiveDotTests._profile()  # (puts the repo on sys.path)
-        from control import calibration as cal
-        cal.save_profile(prof, self.cal)
 
     def tearDown(self):
         self.win.destroy()
@@ -235,7 +202,7 @@ class StudioGuiTests(unittest.TestCase):
     def _app(self, *extra):
         import studio, studio_gui
         app = studio_gui.App(self.win, studio.parser().parse_args(
-            ["--root", self.root, "--cal-root", self.cal, "--watch", "127.0.0.1", *extra]))
+            ["--root", self.root, "--watch", "127.0.0.1", *extra]))
         app.quiet = True  # no dialogs or beeps
         return app
 
@@ -248,13 +215,6 @@ class StudioGuiTests(unittest.TestCase):
         self.assertEqual(app.v_mode.get(), "FREE")
         app.v_posture.set("SITTING")
         self.assertFalse(any(rb.instate(["disabled"]) for rb in app.rb_mode.values()))
-
-    def test_show_my_dot_needs_a_profile(self):
-        app = self._app()
-        for pid, enabled in (("P002", False), ("P001", True), ("P9", False)):
-            app.v_pid.set(pid)
-            self.assertEqual(app.cb_live.instate(["!disabled"]), enabled, pid)
-            self.assertEqual(app.v_live_note.get(), "" if enabled else "Calibrate this participant first", pid)
 
     def _start(self, mode, until, *extra, setup=None):
         """Start a session against an in-process fake watch; pump the Tk loop until until(app) holds."""
@@ -269,7 +229,6 @@ class StudioGuiTests(unittest.TestCase):
         app.v_pid.set("P001")
         app.v_name.set("Tanishka")
         app.v_mode.set(mode)
-        app.v_live.set(mode == "DOT")
         if setup:
             setup(app)
         if not app.v_sess.get():
@@ -320,10 +279,10 @@ class StudioGuiTests(unittest.TestCase):
         return json.loads(read("metadata", "session_metadata.json")), blocks, read
 
     def test_end_early_mid_dot_writes_ended_early(self):
-        app, s = self._start("DOT", lambda app: app.s.blocks and app.blk)  # inside the first move, mid-trial
+        app, s = self._start("DOT", lambda app: app.blk and app.blk["kind"] == "DOT")  # inside the first move
         meta, blocks, read = self._end_early_twice(app, s)
         self.assertEqual((meta["status"], meta["mode"], meta["simulated"], meta["live_dot_shown"]),
-                         ("ended_early", "DOT", True, True))
+                         ("ended_early", "DOT", True, False))
         self.assertEqual([(b["kind"], b["completed"]) for b in blocks], [("DOT_HOLD", "1"), ("DOT", "0")])
         self.assertGreater(len(read("raw", "target.csv").splitlines()), 10)
 
@@ -570,8 +529,8 @@ class StudioGuiTests(unittest.TestCase):
         from unittest import mock
         import studio_gui
         orig = studio_gui.reps_plan
-        new = ["FIST_CLENCH_HOLD", "RELEASE_FIST", "TRIPLE_PINCH", "LONG_PINCH", "CLOCKWISE_ROTATION",
-               "ANTICLOCKWISE_ROTATION", "FORWARD", "BACKWARD_LEFT"]
+        new = ["CLOCKWISE_ROTATION",
+               "ANTICLOCKWISE_ROTATION"]
         app = self._app()
         self.assertFalse(hasattr(app, "guide"))  # one instruction at a time, for the current gesture only
         with mock.patch.object(studio_gui, "reps_plan", lambda proto, g: orig({**proto, "reps": 1}, new)):

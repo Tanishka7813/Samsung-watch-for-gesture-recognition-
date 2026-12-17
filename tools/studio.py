@@ -14,7 +14,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import block_session  # noqa: E402
 from block_session import BlockSession, REPO  # noqa: E402
 from receiver import now_ns, DATA_PORT, CTRL_PORT  # noqa: E402
-from studio_plan import MODES, POSTURES, allowed, load_studio, reps_plan, free_plan, dot_plan, target_state  # noqa: E402
+from studio_plan import MODES, POSTURES, allowed, load_studio, reps_plan, free_plan, dot_plan  # noqa: E402
 
 STUDIO_VERSION = "studio-1"
 JUDGE_WAIT_S = 8.0  # a rep is judged once its watch data has arrived, or after this long (then missing = missing)
@@ -286,8 +286,8 @@ def selftest():
                 if not prompted and rel >= it["prompt_at_s"]:
                     s.prompt(b)
                     prompted = True
-                if "from_xy" in it:
-                    s.log_target(now_ns(), *target_state(it, rel), it["kind"])
+                if "to_xy" in it:
+                    s.log_target(now_ns(), *it["to_xy"], 0, 0, it["kind"])
                 fx["pause"] = bool(pause_first_free and n == first_free and 0.1 <= rel < 0.3)
                 if n == end_at and rel >= it["duration_s"] / 2:
                     early = True
@@ -376,7 +376,7 @@ def selftest():
     print("[SIMULATED] FREE:", len(plan), "blocks, paused block:", man[ff]["quality"], man[ff]["notes"])
 
     dot = load_studio(os.path.join(REPO, "protocols", "studio_dot.json"))
-    plan = squeeze(dot_plan(dot, ["DOUBLE_PINCH"], random.Random(1)))
+    plan = squeeze(dot_plan(dot, random.Random(1)))[:12]
     half = len(plan) // 2
     s, rep, _ = run(root, "DOT", "SITTING", plan, dot, end_at=half)
     man, tg = check(s, plan, half + 1, early=True)
@@ -404,7 +404,6 @@ def parser():
     ap.add_argument("--scale", type=float, default=1.0, help="with --autostart: multiply all durations, e.g. 0.1")
     ap.add_argument("--end-early", type=float, help=argparse.SUPPRESS)  # with --autostart: click End early after this many s
     ap.add_argument("--shot", help=argparse.SUPPRESS)  # with --autostart: screenshot of the window mid-session
-    ap.add_argument("--cal-root", help=argparse.SUPPRESS)  # calibration profiles folder (tests)
     ap.add_argument("--port", type=int, default=DATA_PORT, help=argparse.SUPPRESS)
     ap.add_argument("--ctrl-port", type=int, default=CTRL_PORT, help=argparse.SUPPRESS)
     return ap

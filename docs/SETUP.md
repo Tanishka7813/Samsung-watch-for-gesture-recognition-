@@ -34,6 +34,35 @@ python -m venv .venv
 .\.venv\Scripts\python -m unittest discover tests      # self-tests, no watch needed
 ```
 
+## EMG band (Bluetooth)
+
+The forearm EMG band (NPG Lite, firmware 2.0.2: 3 EMG channels at 500 Hz plus a 200 Hz accelerometer) connects to the laptop over **Bluetooth**, while the watch stays on **Wi-Fi**. The tool is `tools/band/band_cli.py`, copied with `tools/band/bandv2.py` from the Predict band repo (`tools/band`, commit bc1aa5a7e, 2026-09-30). It needs `bleak`, which `requirements.txt` installs.
+
+**Safety:** the band has no electrical isolation. Never wear it while it is plugged into USB, and never charge it while worn. Record on battery over Bluetooth only.
+
+1. **Charge** the band off your arm. The orange CHG light next to the USB-C socket is on while it charges and goes out when it is full.
+2. **Switch it on** with the slide switch at the USB-C end (OFF / ON printed beside it). Close the phone app, the Predict desktop app and Chords, because the band connects to only one device at a time.
+3. **Turn on the laptop's Bluetooth.** Do not pair the band in Windows.
+4. **Find your band:**
+   ```powershell
+   .venv\Scripts\python.exe tools\band\band_cli.py scan
+   ```
+   Other people's bands are often in range. Yours is the one that disappears when you switch it off. With the band next to the laptop, it also has the strongest signal (rssi closest to 0). Its name ends with the last part of its address, for example `NPG-Lite-3CH:DA:6C` = `DC:1E:D5:80:DA:6E`.
+5. **Check the connection and battery.** Always give the address; without it the tool takes the first band it finds.
+   ```powershell
+   .venv\Scripts\python.exe tools\band\band_cli.py info --address DC:1E:D5:80:DA:6E
+   ```
+   On firmware 2.0.2 the battery % is calibrated and can be trusted. If it says "no NPG band found" although the scan sees the band, run it again.
+6. **Record** (here 10 minutes) into `data/band/`, which git ignores:
+   ```powershell
+   .venv\Scripts\python.exe tools\band\band_cli.py stream --address DC:1E:D5:80:DA:6E --seconds 600 --csv data\band\session1
+   ```
+   It writes `session1_emg.csv` (`emg_index, t_s, ch0..ch2, host_s`), `session1_imu.csv`, `session1_meta.json` and `session1_raw.csv`. At the end it prints statistics: EMG `missing` should be 0.
+
+To test without the band: `tools\band\band_cli.py stream --synthetic --seconds 5 --csv data\band\sim`.
+
+The Studio records only the watch so far. Band recordings are separate files, with no gesture labels and no shared clock with the watch.
+
 ## Deploy to a Galaxy Watch (wireless debugging)
 
 1. On the watch, open Settings > About watch > Software information and tap **Software version** 5 times. This enables Developer options.

@@ -532,6 +532,18 @@ class Step4CalibrationTests(unittest.TestCase):
             cal.merge_added([x for x in base if x.step != "RIGHT"], good, "P002", "P001")
         self.assertIn("RIGHT", str(cm.exception))
 
+    def test_window_cues_exist_for_every_step_of_every_protocol(self):
+        # regression: the live window crashed with KeyError('PREP') on the first step (cue text was built eagerly)
+        from control import calibration as cal
+        for steps, verify in ((cal.CAL_STEPS, False), (cal.ADD_STEPS, False), (cal.VERIFY_STEPS, True)):
+            for name, rep, _ in steps:
+                big, small = cal.cue(name, rep, verify)
+                self.assertTrue(big and small, (name, verify))
+        self.assertIn("UP", cal.cue("FORWARD", 0)[0])
+        self.assertIn("DOWN", cal.cue("BACKWARD", 1)[0])
+        self.assertIn("LEFT", cal.cue("LEFT", 2)[0])
+        self.assertTrue(cal.cue("SLOW", 1)[0].endswith("2/3"))
+
     def test_add_directions_base_session_must_be_a_finished_calibration(self):
         import json, tempfile
         from control import calibration as cal

@@ -1,8 +1,8 @@
 """Collection Studio plan builders: pure functions that turn a protocol into BlockSession plan items.
 
 Every item has label, kind, gesture, rep, duration_s. Prompted items add prompt_at_s (seconds from item start);
-dot items add from_xy, to_xy, speed_px_s (px from the canvas centre, y < 0 is up = forearm FORWARD); an
-oscillating dot item moves from_xy -> to_xy -> from_xy ... for its whole duration. An item with "banner" gets a
+dot items add to_xy, where the dot sits for the whole item (px from the canvas centre, y < 0 is up = forearm
+FORWARD). An item with "banner" gets a
 speed instruction on screen before it starts (not recorded).
 """
 import itertools, math, os, re, sys, json
@@ -56,14 +56,11 @@ def load_studio(path):
             assert acts, f"{path}: empty activity list"
             _labels(path, acts)
         return p
-    for k in ("directions", "speeds", "speed_s", "banner_s", "return_px_s", "travel_frac", "hold_start_s", "hold_end_s"):
+    for k in ("directions", "repeats", "hold_s", "move_s", "return_s", "travel_frac"):
         assert k in p, f"{path}: missing '{k}'"
     assert set(p["directions"]) <= DIRECTIONS and p["directions"], f"{path}: unknown direction"
-    _labels(path, p["speeds"])
-    assert p["return_px_s"] > 0 and all(v > 0 for v in p["speeds"].values()) and 0 < p["travel_frac"] <= 0.5, f"{path}: bad values"
-    p.setdefault("repeats", 1)
-    p.setdefault("gesture_share", 0.25)
-    assert p["repeats"] > 0 and 0 <= p["gesture_share"] < 1, f"{path}: bad repeats or gesture_share"
+    assert p["repeats"] > 0 and 0 < p["travel_frac"] <= 0.5, f"{path}: bad values"
+    assert all(p[k] > 0 for k in ("hold_s", "move_s", "return_s")), f"{path}: bad durations"
     return p
 
 
@@ -107,55 +104,17 @@ def _unit(direction):
     return x / n, y / n
 
 
-def dot_plan(proto, gestures, rng, canvas_px=600):
-    """Per direction: a centre hold, then speed_s of the dot moving out and back at each speed in order
-    (DOT_<DIR>_SLOW, _NORMAL, _FAST). A share of the directions add a gesture trial: a hold-type (DOT_HOLD_<G> at the
-    centre) or a move-type one (one SLOW outward move with the gesture asked early, DOT_MOVE_<DIR>_<G>, then a return)."""
+def dot_plan(proto, rng, canvas_px=600):
+    """`repeats` takes of every direction, shuffled. A take is: still at the centre, then the dot sits in the direction
+    (DOT_<DIR>: the forearm moves there at any pace), then it sits at the centre again (the way back, labelled apart)."""
     dist = proto["travel_frac"] * canvas_px
-    dirs = [d for _ in range(proto["repeats"]) for d in proto["directions"]]
+    dirs = proto["directions"] * proto["repeats"]
     rng.shuffle(dirs)
-    n_g = round(len(dirs) * len(proto["speeds"]) * proto["gesture_share"] / 1.5) if gestures else 0  # 4 of 8 directions
-    picked = rng.sample(range(len(dirs)), min(n_g, len(dirs)))
-    moves, holds = set(picked[:len(picked) // 2]), set(picked[len(picked) // 2:])
-    pool = gestures[:]
-    rng.shuffle(pool)
-    nxt = itertools.cycle(pool)
     O = (0.0, 0.0)
-    slowest = min(proto["speeds"].values())
     plan = []
-    for n, d in enumerate(dirs):
+    for d in dirs:
         ux, uy = _unit(d)
-        end = (ux * dist, uy * dist)
-        plan.append(_item("DOT_HOLD", "DOT_HOLD", "DOT_HOLD", proto["hold_start_s"], from_xy=O, to_xy=O, speed_px_s=0))
-        for sp, v in proto["speeds"].items():
-            lab = f"DOT_{d}_{sp}"
-            plan.append(_item(lab, "DOT", lab, proto["speed_s"], from_xy=O, to_xy=end, speed_px_s=v, oscillate=True,
-                              speed=sp, banner=sp))
-        if n in holds:  # gesture asked while the hand is still
-            g = next(nxt)
-            plan.append(_item("DOT_HOLD_" + g, "DOT_HOLD", g, proto["hold_end_s"] + 2.0, from_xy=O, to_xy=O,
-                              speed_px_s=0, prompt_at_s=0.2))
-        elif n in moves:  # gesture asked early in a slow move
-            g, dur = next(nxt), dist / slowest
-            plan += [_item(f"DOT_MOVE_{d}_{g}", "DOT", g, dur, from_xy=O, to_xy=end, speed_px_s=slowest,
-                           prompt_at_s=min(0.3, dur / 4)),
-                     _item("DOT_RETURN", "DOT_RETURN", "DOT_RETURN", dist / proto["return_px_s"], from_xy=end, to_xy=O,
-                           speed_px_s=proto["return_px_s"])]
+        plan += [_item("DOT_HOLD", "DOT_HOLD", "DOT_HOLD", proto["hold_s"], to_xy=O),
+                 _item("DOT_" + d, "DOT", "DOT_" + d, proto["move_s"], to_xy=(ux * dist, uy * dist)),
+                 _item("DOT_RETURN", "DOT_RETURN", "DOT_RETURN", proto["return_s"], to_xy=O)]
     return plan
-
-
-def target_state(item, t):
-    """(x, y, vx, vy) of the dot t seconds into the item, clamped to the item's span."""
-    (x0, y0), (x1, y1), dur = item["from_xy"], item["to_xy"], item["duration_s"]
-    if item["speed_px_s"] == 0 or dur <= 0:
-        return (x0, y0, 0, 0)
-    if item.get("oscillate"):  # out and back at constant speed, starting at from_xy
-        dist = math.hypot(x1 - x0, y1 - y0)
-        ux, uy = (x1 - x0) / dist, (y1 - y0) / dist
-        p = (min(max(t, 0.0), dur) * item["speed_px_s"]) % (2 * dist)
-        out = p <= dist
-        r = p if out else 2 * dist - p
-        v = item["speed_px_s"] * (1 if out else -1)
-        return (x0 + ux * r, y0 + uy * r, ux * v, uy * v)
-    f = min(max(t / dur, 0.0), 1.0)
-    return (x0 + (x1 - x0) * f, y0 + (y1 - y0) * f, (x1 - x0) / dur, (y1 - y0) / dur)

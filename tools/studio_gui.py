@@ -11,9 +11,8 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from block_session import REPO  # noqa: E402
 from receiver import now_ns  # noqa: E402
 from studio import JUDGE_WAIT_S, STALL_S, confirm_saved, StudioSession, PID_RE, participant_folder, name_conflict, session_exists  # noqa: E402
-from studio_live import LiveDot, calibration  # noqa: E402
 from studio_plan import (MODES, POSTURES, allowed, standard_session, load_studio, reps_plan, free_plan,  # noqa: E402
-                         dot_plan, target_state)
+                         dot_plan)
 
 PROTOS = {"REPS": "studio_gestures.json", "FREE": "studio_free.json", "DOT": "studio_dot.json"}
 MODE_NAMES = {"REPS": "Gesture reps", "FREE": "Free activity", "DOT": "Dot following"}
@@ -21,7 +20,7 @@ CANVAS = 600
 INSTRUCTION_S = 5.0  # seconds each gesture's instruction shows before a walking Free session
 PROMPT_S = 3.0  # the FREE prompt stays on screen this long
 MIN_S = 0.3     # --scale keeps every block at least this long so the watch still delivers samples
-DOT_R, LIVE_R = 14, 10
+DOT_R = 14
 BG = "#fafaf8"
 
 
@@ -56,7 +55,6 @@ class App:
     def __init__(self, win, a):
         self.win, self.a, self.k = win, a, a.scale
         self.quiet = bool(a.autostart)  # no dialogs or beeps (dev runs and tests)
-        self.cal_root = a.cal_root or calibration.CAL_DIR
         os.makedirs(a.root, exist_ok=True)
         self.ip_file = os.path.join(a.root, "last_watch_ip.txt")
         self.gp = load_studio(os.path.join(REPO, "protocols", PROTOS["REPS"]))  # names and instructions of gestures
@@ -168,12 +166,6 @@ class App:
         self.v_std = tk.BooleanVar(value=False)
         lock(ttk.Checkbutton(L, text="Standard session (all modes for this posture)", variable=self.v_std)).pack(
             anchor="w", pady=(8, 0))
-        self.v_live = tk.BooleanVar(value=False)
-        self.cb_live = lock(ttk.Checkbutton(L, text="Show my dot", variable=self.v_live))
-        self.cb_live.pack(anchor="w", pady=(4, 0))
-        self.v_live_note = tk.StringVar()
-        ttk.Label(L, textvariable=self.v_live_note, foreground="#c62828").pack(anchor="w")
-
         bf = ttk.Frame(L)
         bf.pack(anchor="w", pady=(14, 0), fill="x")
         self.b_start = lock(ttk.Button(bf, text="Start", command=self.start))
@@ -208,9 +200,7 @@ class App:
         c = CANVAS / 2
         self.cv.create_line(c - 10, c, c + 10, c, fill="#ccc")
         self.cv.create_line(c, c - 10, c, c + 10, fill="#ccc")
-        self.o_live = self.cv.create_oval(0, 0, 0, 0, outline="#1565c0", width=3, state="hidden")
         self.o_target = self.cv.create_oval(c - DOT_R, c - DOT_R, c + DOT_R, c + DOT_R, fill="#c62828", outline="")
-        self.t_gest = self.cv.create_text(0, 0, text="", font=("Segoe UI", 22, "bold"), fill="#c62828")
         self.t_dot = self.cv.create_text(c, 22, text="", font=("Segoe UI", 13), fill="#455a64", width=CANVAS - 20)
         self.prompt = tk.Label(M, text="", font=("Segoe UI", 56, "bold"), fg="white", bg="#c62828", pady=30)
         self.show_mode(self.v_mode.get())
@@ -266,11 +256,6 @@ class App:
         known = self.stored_name(pid)
         if known:
             self.v_name.set(known)
-        ok = not new and LiveDot.for_participant(pid, self.cal_root) is not None
-        self.cb_live.state(["!disabled"] if ok else ["disabled"])
-        if not ok:
-            self.v_live.set(False)
-        self.v_live_note.set("" if ok else "Calibrate this participant first")
 
     def refresh_modes(self):
         p = self.v_posture.get()
@@ -356,8 +341,7 @@ class App:
         if not self.quiet and not messagebox.askyesno(
                 "Participant", f"Record as {pid} · {name} · Session {', '.join(map(str, nums))}?"):
             return
-        self.job = {"pid": pid, "name": name, "sess": nums, "meta": meta, "ticked": ticked, "prompts": prompts, "posture": posture,
-                    "live": self.v_live.get()}
+        self.job = {"pid": pid, "name": name, "sess": nums, "meta": meta, "ticked": ticked, "prompts": prompts, "posture": posture}
         self.wrist = meta.get("wrist") or "left"
         self.queue = list(runs)
         self.lock(True)
@@ -377,15 +361,14 @@ class App:
         rng = random.Random()
         plan = (reps_plan(proto, j["ticked"]) if mode == "REPS" else
                 free_plan(proto, j["posture"], j["prompts"], None, rng) if mode == "FREE" else
-                dot_plan(proto, j["prompts"], rng, CANVAS))
+                dot_plan(proto, rng, CANVAS))
         if k != 1:
             plan = [{**i, "duration_s": max(i["duration_s"] * k, MIN_S),
                      **({"prompt_at_s": i["prompt_at_s"] * k} if "prompt_at_s" in i else {})} for i in plan]
-        live = LiveDot.for_participant(j["pid"], self.cal_root) if mode == "DOT" and j["live"] else None
         try:
             self.s = StudioSession(self.a.root, j["pid"], j["meta"], mode, j["posture"], plan, proto,
                                    watch_ip=self.v_ip.get().strip() or None, port=self.a.port, ctrl_port=self.a.ctrl_port,
-                                   live=live, gestures_ticked=j["ticked"], name=j["name"],
+                                   gestures_ticked=j["ticked"], name=j["name"],
                                    session_number=j["sess"].pop(0), description=self.description())
         except OSError as e:
             self.queue = []
@@ -395,7 +378,7 @@ class App:
         self.last_g = self.announced = self.redone = self.act = None
         self.pending, self.fails, self.redo_now, self.last_end = None, 0, None, None
         self.retries, self.force_intro, self.prompted, self.span_end, self.prompt_until = 0, False, False, 0.0, 0.0
-        self.live_xy, self.live_t, self.t_start = [0.0, 0.0], time.monotonic(), time.monotonic()
+        self.t_start = time.monotonic()
         self.b_pause.config(text="Pause")
         self.show_mode(mode)
         self.text(title=MODE_NAMES[mode], rep="", stat="", big="", instr="", last="")
@@ -583,12 +566,12 @@ class App:
         if self.mode == "FREE":
             return f"recorded {mmss(sum(b['end_laptop_ns'] - b['start_laptop_ns'] for b in s.blocks) / 1e9)} / " \
                    f"{mmss(sum(i['duration_s'] for i in s.plan))}"
-        return f"block {min(len(s.blocks) + 1, len(s.plan))} / {len(s.plan)}"
+        return f"takes {sum(b['kind'] == 'DOT' for b in s.blocks)} / {sum(i['kind'] == 'DOT' for i in s.plan)}"
 
     def shot_ready(self):  # --shot: the moment worth a screenshot in each mode
         return self.s and ((self.mode == "REPS" and self.phase == "active" and self.it["rep"] >= 2)
                            or (self.mode == "FREE" and time.monotonic() < self.prompt_until)
-                           or (self.mode == "DOT" and self.cv.itemcget(self.t_gest, "text")))
+                           or (self.mode == "DOT" and self.blk and self.blk["kind"] == "DOT"))
 
     def maybe_shot(self):
         if self.a.shot and not self.shot_done and self.shot_ready():
@@ -758,7 +741,7 @@ class App:
 
     # --- FREE and DOT: blocks back to back on their own clock ---------------------------------------------------
     def pause_point(self, it):  # FREE pauses between any two blocks, DOT only before a trial (centre hold)
-        return self.mode == "FREE" or (it["kind"] == "DOT_HOLD" and not any(it["from_xy"]))
+        return self.mode == "FREE" or it["kind"] == "DOT_HOLD"
 
     def wait_or_begin(self, s, ok):
         it = s.next_item()
@@ -800,16 +783,14 @@ class App:
             self.set_phase("wait")
 
     def start_item(self, s, it):
-        """A speed block first shows its speed for banner_s (not recorded), then begins."""
+        """A FREE speed block first shows its speed for banner_s (not recorded), then begins."""
         if not it.get("banner"):
             return self.begin(s, it)
         self.it, self.banner_it = it, it
-        what = it["activity"].replace("_", " ") if self.mode == "FREE" else "FOLLOW THE DOT"
+        what = it["activity"].replace("_", " ")
         self.prompt.config(text=f"{it['banner']}\n{what}", bg="#1565c0")
         self.prompt.place(relx=0, rely=0.3, relwidth=1)
         self.text(rep=f"next: {s.proto['speed_s']:.0f} s at {it['banner']} speed")
-        if self.mode == "DOT":
-            self.cv.coords(self.o_target, *(CANVAS / 2 + v for v in (-DOT_R, -DOT_R, DOT_R, DOT_R)))
         self.set_phase("banner")
 
     def banner_step(self, s, el, ok=True):
@@ -832,8 +813,8 @@ class App:
             else:
                 self.text(title="FREE ACTIVITY", big=("", "#1565c0"), stat="",
                           instr="When the prompt appears, do that gesture once.")
-        if self.mode == "DOT" and it["kind"] == "DOT_HOLD":
-            self.live_xy = list(it["from_xy"])  # the live dot recentres on the target at every hold
+        if self.mode == "DOT" and it["kind"] == "DOT":
+            self.beep(1000)
         self.set_phase("block")
 
     def next_instruction(self):  # walking FREE: how to do each gesture that may be prompted, before recording starts
@@ -873,45 +854,18 @@ class App:
             self.advance(s)
 
     def step_dot(self, s, ok, el):
-        if self.phase == "banner":
-            return self.banner_step(s, el, ok)
         if self.phase == "block" and not ok:
             return self.stall(s)
         if self.phase == "wait":
             return self.wait_or_begin(s, ok)
         b, it, t = self.blk, self.it, now_ns()
-        rel = (t - b["start_laptop_ns"]) / 1e9
-        x, y, vx, vy = target_state(it, rel)
-        s.log_target(t, x, y, vx, vy, it["kind"])
+        x, y = it["to_xy"]
+        s.log_target(t, x, y, 0, 0, it["kind"])
         c = CANVAS / 2
         self.cv.coords(self.o_target, c + x - DOT_R, c + y - DOT_R, c + x + DOT_R, c + y + DOT_R)
-        ask = "prompt_at_s" in it and rel >= it["prompt_at_s"]
-        if ask and not self.prompted:
-            s.prompt(b)
-            self.beep(1000)
-            self.prompted = True
-        side = 1 if x <= 0 else -1  # name on the side of the dot facing the centre, so it never leaves the canvas
-        self.cv.itemconfig(self.t_gest, text=self.disp(it["gesture"]) if ask else "", anchor="w" if side > 0 else "e")
-        self.cv.coords(self.t_gest, c + x + side * (DOT_R + 10), c + y)
-        tip = {"DOT_HOLD": "HOLD – keep your hand still", "DOT": "MOVE – follow the red dot with your forearm",
-               "DOT_RETURN": "RETURN – back to the centre, slowly"}[it["kind"]]
-        if it.get("speed"):
-            tip = f"{it['speed']} – follow the red dot out and back with your forearm"
-        if self.job["live"] and s.live_dot is None:
-            tip += "   (your dot stopped: see live_dot_error)"
-        self.cv.itemconfig(self.t_dot, text=tip + ("   – PAUSING after this trial" if self.paused else ""))
-        dot = s.live_dot if self.job["live"] else None
-        now = time.monotonic()
-        dt, self.live_t = min(now - self.live_t, 0.1), now
-        if dot is None:
-            self.cv.itemconfig(self.o_live, state="hidden")
-        else:
-            lvx, lvy = dot.screen_velocity()
-            lim = c - LIVE_R
-            self.live_xy = [min(max(self.live_xy[0] + lvx * dt, -lim), lim), min(max(self.live_xy[1] + lvy * dt, -lim), lim)]
-            lx, ly = c + self.live_xy[0], c + self.live_xy[1]
-            self.cv.coords(self.o_live, lx - LIVE_R, ly - LIVE_R, lx + LIVE_R, ly + LIVE_R)
-            self.cv.itemconfig(self.o_live, state="normal")
+        tip = {"DOT_HOLD": "HOLD – keep your hand still", "DOT_RETURN": "RETURN – bring your forearm back to the start"}.get(
+            it["kind"]) or f"MOVE {it['label'][4:].replace('_', ' + ')} – take your forearm there at your own pace and stay"
+        self.cv.itemconfig(self.t_dot, text=tip + ("   – PAUSING after this take" if self.paused else ""))
         if t >= b["end_laptop_ns"]:
             self.advance(s)
 

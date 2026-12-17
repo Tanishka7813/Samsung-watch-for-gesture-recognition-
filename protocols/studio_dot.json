@@ -9,17 +9,9 @@
     "BACKWARD_RIGHT",
     "BACKWARD_LEFT"
   ],
-  "speeds": {
-    "SLOW": 80,
-    "NORMAL": 150,
-    "FAST": 250
-  },
-  "speed_s": 10,
-  "banner_s": 3,
-  "return_px_s": 80,
-  "travel_frac": 0.4,
-  "hold_start_s": 2.0,
-  "hold_end_s": 1.5,
-  "repeats": 1,
-  "gesture_share": 0.25
+  "repeats": 10,
+  "hold_s": 2.0,
+  "move_s": 3.0,
+  "return_s": 2.0,
+  "travel_frac": 0.4
 }

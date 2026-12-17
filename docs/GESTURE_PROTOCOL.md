@@ -203,25 +203,24 @@ Only the **central instruction** changes with the workflow: **FORWARD** (red whi
 | `FIST_CLENCH` | No action yet (quick clench, for comparison) | no |
 | `FLICK_LEFT` | Previous page | no |
 | `FLICK_RIGHT` | Next page | no |
-| `DOUBLE_TAP` | Double click | no |
-| `FORWARD` | Cursor up | no |
-| `BACKWARD` | Cursor down | no |
-| `FORWARD_RIGHT` | Diagonal cursor movement (up-right) | no |
-| `FORWARD_LEFT` | Diagonal cursor movement (up-left) | no |
-| `BACKWARD_RIGHT` | Diagonal cursor movement (down-right) | no |
-| `BACKWARD_LEFT` | Diagonal cursor movement (down-left) | no |
-| `FIST_CLENCH_HOLD` | Drag an object (hold) | no |
-| `RELEASE_FIST` | Drop / release the object | no |
-| `TRIPLE_PINCH` | Copy | no |
-| `LONG_PINCH` | Paste | no |
 | `CLOCKWISE_ROTATION` | Zoom in | no |
 | `ANTICLOCKWISE_ROTATION` | Zoom out | no |
+| `FIST_CLENCH_HOLD` | Drag (fist held over 1.5 s = button down; open hand = drop) | no |
+| `ISL_GOOD` | Indian Sign Language word "Good" | no |
+| `ISL_COME` | Indian Sign Language word "Come" | no |
+| `ISL_GO` | Indian Sign Language word "Go" | no |
+| `ISL_EAT` | Indian Sign Language word "Eat / Food" | no |
+| `ISL_WATER` | Indian Sign Language word "Water" | no |
+| `ISL_SORRY` | Indian Sign Language word "Sorry" | no |
+| `ISL_TOILET` | Indian Sign Language word "Toilet" | no |
+| `ISL_UNDERSTAND` | Indian Sign Language word "Understand" | no |
+| `ISL_WHERE` | Indian Sign Language word "Where" | no |
 
-All 22 labels are collected the same way (15 reps, 2.5 s GO, 2 s RESET; REST 3 s without RESET). Each has one short instruction in `instructions` of `protocols/studio_gestures.json`. The screen shows only the current gesture: its name, the 3-2-1 countdown, and its short instruction directly below the countdown, which stays on screen during that gesture's reps. The intended actions are stored in `actions` as a reference for later work; the Studio neither shows nor performs them.
+All 21 labels are collected the same way (15 reps, 2.5 s GO, 2 s RESET; REST 3 s without RESET). Each has one short instruction in `instructions` of `protocols/studio_gestures.json`. The screen shows only the current gesture: its name, the 3-2-1 countdown, and its short instruction directly below the countdown, which stays on screen during that gesture's reps. The intended actions are stored in `actions` as a reference for later work; the Studio neither shows nor performs them.
 
-**Added 2026-12-13:** the forearm movements `FORWARD`, `BACKWARD`, `FORWARD_RIGHT`, `FORWARD_LEFT`, `BACKWARD_RIGHT` and `BACKWARD_LEFT`, under the label names of the earlier repetition protocol so they join those recordings. Also `FIST_CLENCH_HOLD` (close the fist and keep it closed while moving the forearm, for drag research), `RELEASE_FIST` (the fist is closed before GO and opened at GO), `TRIPLE_PINCH`, `LONG_PINCH` (hold about 1.5 s), `CLOCKWISE_ROTATION` and `ANTICLOCKWISE_ROTATION` (a quarter turn of the hand, seen along the forearm toward the fingers, then back). `FIST_CLENCH` keeps its quick clench-and-open.
+**Added 2026-12-13:** `CLOCKWISE_ROTATION` and `ANTICLOCKWISE_ROTATION` (a quarter turn of the hand, seen along the forearm toward the fingers, then back). `FIST_CLENCH` keeps its quick clench-and-open. **Removed 2026-12-14:** fist clench + hold, triple pinch, long pinch, double tap and release fist; the forearm movements are recorded in Dot activity only. **Re-added 2026-12-14:** `FIST_CLENCH_HOLD` = drag (same label as the earlier recordings, which keep it). The fist is kept closed while the forearm moves a little, as when dragging. A hold over 1.5 s as press-and-hold comes from Lu & Zhou 2019; see `docs/research/2026-12-14-notebooklm-papers-gesture-map.md`. **Added 2026-12-15:** nine one-handed Indian Sign Language (ISL) word signs (`ISL_*`), so sign-language data is collected with the same band + watch on one arm. Each was checked against the Talking Hands ISL dictionary videos (talkinghands.co.in/dictionary/<word>). They differ mainly by hand location, path and coarse hand shape (thumb out: Water; little finger out: Toilet; index out: Go, Understand, Where; fist: Sorry; bunched fingers: Eat). `ISL_GOOD` differs only in a thumb-index circle, which 3 EMG channels may not separate. Two-handed signs (Help, Sleep, Doctor, Medicine) and ISL fingerspelling (two-handed) are left out. ISL varies by region, so have a signer check the signs and calibrate per user.
 
-`DOUBLE_PINCH` and `DOUBLE_TAP` are separate classes. Old `DOUBLE_TAP` data keeps its label; training may merge the two later only if they look alike.
+Old `DOUBLE_TAP` recordings keep their label and stay separate from `DOUBLE_PINCH`.
 
 **Modes.**
 
@@ -229,9 +228,9 @@ All 22 labels are collected the same way (15 reps, 2.5 s GO, 2 s RESET; REST 3 s
 |---|---|---|
 | 1. Gesture reps (`REPS`) | Gesture name, 3-2-1 with the gesture's short instruction directly below (it stays on screen during the gesture's reps), GO (2.5 s), RESET (2 s); REST holds 3 s, no RESET. Exactly 15 final reps per ticked gesture (see "Exactly 15" and "Redo" below) | gesture name (`ACTIVE`), `RESET`, earlier attempts `SUPERSEDED` |
 | 3. Free activity (`FREE`) | Every activity of the posture (sitting: typing, mouse, drinking, talking, scratching, check watch, phone; standing: talking, check watch, pointing, pockets; walking: walk, walk check watch, carry), in shuffled order, at each speed in order SLOW, NORMAL, FAST for exactly 10 s each, each after a 3 s speed banner (not recorded). After each activity, a 4 s block with a red "DO <GESTURE> NOW" | `FREE_<ACTIVITY>_<SPEED>` (`FREE`), e.g. `FREE_DRINKING_SLOW`; `PROMPTED_<GESTURE>` (`PROMPTED`) |
-| 2. Dot activity (`DOT`) | Moves the forearm so it follows a dot on a 600 px canvas. Per direction (8, shuffled): 2 s hold at the centre, then the dot moves out and back for exactly 10 s at each speed in order SLOW (80 px/s), NORMAL (150 px/s), FAST (250 px/s), each after a 3 s speed banner (not recorded). 4 directions add a gesture trial: a 3.5 s centre hold with a gesture asked, or one SLOW outward move with a gesture asked, then a return | `DOT_<DIRECTION>_<SPEED>` (`DOT`), `DOT_HOLD` (`DOT_HOLD`), `DOT_RETURN` (`DOT_RETURN`), `DOT_HOLD_<GESTURE>` (`DOT_HOLD`) / `DOT_MOVE_<DIRECTION>_<GESTURE>` (`DOT`) for gesture trials |
+| 2. Dot activity (`DOT`) | Steers the cursor with the forearm towards a dot on a 600 px canvas. 8 directions, 10 takes each (80), shuffled, no speed levels. A take: 2 s hold at the centre, the dot then sits in the direction for 3 s (move there at your own pace and stay), then 2 s back at the centre. No gestures are asked | `DOT_<DIRECTION>` (`DOT`), `DOT_HOLD` (`DOT_HOLD`), `DOT_RETURN` (`DOT_RETURN`) |
 
-An optional "Show my dot" ring shows the participant's own calibrated cursor on the canvas. It needs a calibration profile for that participant; without one it stays disabled. If the live dot fails during a session, it is turned off and the error is saved as `live_dot_error`; the raw recording continues.
+The "Show my dot" option was removed on 2026-12-14.
 
 **Participant Information (2026-12-12).** Three separate fields:
 - **Participant ID**, e.g. `P1`: the stable key. It is the `participant` value in every segment, manifest and metadata file, and in `participants.csv`. The Studio suggests the next free `P<n>`; older `P001`-style IDs still work.
@@ -274,4 +273,4 @@ Single modes can still be picked. "End early" stops the queue.
 
 ![Studio: gesture reps (simulated watch)](img/studio_reps.png)
 ![Studio: free activity with a prompt (simulated watch)](img/studio_free.png)
-![Studio: dot following, gesture trial (simulated watch)](img/studio_dot.png)
+![Studio: dot following (simulated watch; older layout)](img/studio_dot.png)

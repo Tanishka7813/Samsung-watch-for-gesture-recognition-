@@ -570,6 +570,16 @@ CUES = {"PREP": ("Get ready", "hand off the mouse - rest your forearm on the des
         "FAST": ("FAST", "move RIGHT and back, quickly but comfortably")}
 
 
+def cue(name, rep, verify=False):
+    """(big, small) window text for a step. Safe for every step name of every protocol (tests/test_control.py)."""
+    if name in CUES:
+        big, small = CUES[name]
+    else:  # a movement direction: show the cursor action it controls
+        big = name if verify else f"{name} (cursor {CURSOR[name]})  {rep + 1}/3"
+        small = f"one smooth move {name.lower()} (about 20 cm) and back"
+    return (f"{big}  {rep + 1}/3" if name in ("SLOW", "FAST") else big), small
+
+
 def gui(pid, ip, verify=False, base=None):
     import tkinter as tk
     from control.stream import LiveSource
@@ -645,10 +655,7 @@ def gui(pid, ip, verify=False, base=None):
         elif s:
             i, name, rep, into = s
             left = max(0.0, steps[i][2] - into)
-            big, small = CUES.get(name, (f"{name} (cursor {CURSOR[name]})  {rep + 1}/3" if not verify else name,
-                                         f"one smooth move {name.lower()} (about 20 cm) and back"))
-            if name in ("SLOW", "FAST"):
-                big = f"{big}  {rep + 1}/3"
+            big, small = cue(name, rep, verify)
             if name == "REST" and i + 1 < len(steps):
                 small = "hold still - next: " + steps[i + 1][0]
             if sess.waiting():
